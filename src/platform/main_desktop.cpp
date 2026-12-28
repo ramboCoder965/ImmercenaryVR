@@ -141,9 +141,10 @@ int main(int argc, char** argv) {
             fe.next_page = in.toggle_map;
 
             float alpha = xr.is_focused() ? app.update(dt, in, fe) : 0.0f;
+            app.sync_gpu_world(vk);
             if (!xr.render_world_frame(vk, &app.renderer(), &app.hud(), &app.frontend(),
                                        &app.shell(), &app.film(), &app.doasys(),
-                                       &app.world(), &app.floor(), &app.radar(),
+                                       &app.active_world(), &app.floor(), &app.radar(),
                                        &app.sim(), alpha, elapsed)) {
                 break;
             }
@@ -166,7 +167,7 @@ int main(int argc, char** argv) {
     }
     app.audio().start_device();
 
-    SDL_Window* window = SDL_CreateWindow("Immercenary (Native Decomp - Phase 3 Shell, Theater, DOAsys & Audio)",
+    SDL_Window* window = SDL_CreateWindow("Immercenary (Native Decomp - Phase 4 Boss Encounters & Final Encounter)",
                                           1280, 720, SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
     if (!window) {
         IM_LOGE("SDL_CreateWindow failed: %s", SDL_GetError());
@@ -210,7 +211,7 @@ int main(int argc, char** argv) {
         im::PlayerInput in{};
         im::FrontendInput fe{};
         in.authentic_momentum = authentic_momentum;
-        const bool in_overworld = (app.shell().mode() == im::ShellMode::Overworld);
+        const bool in_overworld = im::is_3d_gameplay_mode(app.shell().mode());
 
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
@@ -353,9 +354,10 @@ int main(int argc, char** argv) {
         }
 
         float alpha = app.update(dt, in, fe);
+        app.sync_gpu_world(vk);
         const float clear_sky[4] = {0.02f, 0.03f, 0.07f, 1.0f};
 
-        if (app.shell().mode() != im::ShellMode::Overworld) {
+        if (!im::is_3d_gameplay_mode(app.shell().mode())) {
             app.frontend().update_and_upload(vk, app.shell(), app.sim().save(),
                                              app.hud().fonts(), app.film(), app.doasys());
             if (!vk.render_desktop_frame(clear_sky, [&](VkCommandBuffer cb, VkExtent2D e2) {
@@ -374,7 +376,7 @@ int main(int argc, char** argv) {
                           -std::sin(yr) * std::cos(pr));
             glm::vec3 right_horiz(std::sin(yr), 0.0f, std::cos(yr));
 
-            app.renderer().prepare_frame(app.world(), app.floor(), app.sim(), alpha, eye_m, right_horiz, nullptr);
+            app.renderer().prepare_frame(app.active_world(), app.floor(), app.sim(), alpha, eye_m, right_horiz, nullptr);
             app.hud().update_and_upload(vk, app.sim(), app.radar(), alpha, false);
 
             VkExtent2D ext = vk.swapchain_extent();

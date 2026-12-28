@@ -79,6 +79,12 @@ struct MoverState {
     bool alarmed = false;            // hostile to player
     uint64_t next_shoot_tick = 0;
     int goner_doa_kind = 1;          // 1=A, 2=O, 3=D bonus on Goner Huffman
+
+    // Phase 4 Boss / Final Encounter state
+    bool invulnerable = false;       // Tesla/Balkan shield, PerfectFemale melt puddle
+    bool cloaked = false;            // Chameleon stealth cloak
+    int boss_phase = 0;              // Multi-phase encounter state (bits 24-25 in p1e)
+    uint64_t boss_ability_tick = 0;  // Next special-attack/gimmick tick
 };
 
 struct CrowdCenter {
@@ -143,6 +149,15 @@ public:
     bool return_to_lab_requested() const { return return_to_lab_; }
     void clear_transition_flags() { game_over_ = false; return_to_lab_ = false; }
 
+    // Phase 4 Encounter / Final Encounter flags (mirrors render-flag bit 0x20000000 in `p`)
+    bool in_encounter() const { return in_encounter_; }
+    void set_in_encounter(bool v) { in_encounter_ = v; }
+    bool is_final_encounter() const { return is_final_encounter_; }
+    void set_final_encounter(bool v) { is_final_encounter_ = v; }
+    void set_world_bounds(int32_t min_x, int32_t max_x, int32_t min_y, int32_t max_y);
+    int spawn_boss_mover(int cid, int rank, float wx, float wy, float ground_offset = 0.0f);
+    void restore_overworld_movers(const MoversB3D& movers_b3d, RadarMaps& radar);
+
     void set_audio(AudioEngine* audio) { audio_ = audio; }
     AudioEngine* audio() const { return audio_; }
 
@@ -200,6 +215,8 @@ private:
     int pause_cursor_ = 0;      // 0..3 matching DrawPauseRow (0x024adc)
     bool game_over_ = false;
     bool return_to_lab_ = false;
+    bool in_encounter_ = false;
+    bool is_final_encounter_ = false;
     int shape_cache_[2] = {0, 1};
 
     Rand3DO rng_{1};

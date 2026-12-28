@@ -189,9 +189,12 @@ bool AudioEngine::load_sfx_bank(const OperaVfs& vfs) {
         {SFX_WPN_5,      "Perfect/Sound/WeaponSFX.aiff5"},
         {SFX_WPN_6,      "Perfect/Sound/WeaponSFX.aiff6"},
         {SFX_WPN_8,      "Perfect/Sound/WeaponSFX.aiff8"},
-        {SFX_TUBE_ZAP,   "Perfect/Film/TubeZap.aiff"},
-        {SFX_TUBE_RING,  "Perfect/Film/TubeRing.aiff"},
-        {SFX_TUBE_HEART, "Perfect/Film/TubeHeart.aiff"},
+        {SFX_TUBE_ZAP,     "Perfect/Film/TubeZap.aiff"},
+        {SFX_TUBE_RING,    "Perfect/Film/TubeRing.aiff"},
+        {SFX_TUBE_HEART,   "Perfect/Film/TubeHeart.aiff"},
+        {SFX_FLY_BUZZ,     "Perfect/Sound/FlyBuzz.aiff"},
+        {SFX_MEDUSA_DOORS, "Perfect/Medusa/MedusaDoorsMoving.aiff"},
+        {SFX_TESLA_SPARK,  "Perfect/Tesla/SPARK.aiff"},
     };
 
     std::lock_guard<std::mutex> lock(mtx_);

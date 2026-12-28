@@ -5,6 +5,7 @@ extern "C" {
 #include "tdk_cel.h"
 }
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -137,6 +138,9 @@ bool parse_plut_chunks(const std::vector<uint8_t>& data,
 }
 
 bool WorldCelBank::load(const OperaVfs& vfs, const std::string& path) {
+    chunked_mode_ = false;
+    chunked_frames_.clear();
+    chunked_mip_stride_ = 1;
     if (!vfs.read_file(path, data_) || data_.size() < 4) {
         IM_LOGE("WorldCelBank: cannot read %s", path.c_str());
         return false;
@@ -156,7 +160,32 @@ bool WorldCelBank::load(const OperaVfs& vfs, const std::string& path) {
     return true;
 }
 
+bool WorldCelBank::load_chunked_cels(const OperaVfs& vfs, const std::string& path, int mip_stride) {
+    data_.clear();
+    offsets_.clear();
+    chunked_frames_.clear();
+    chunked_mode_ = true;
+    chunked_mip_stride_ = std::max(1, mip_stride);
+
+    std::vector<uint8_t> raw;
+    if (!vfs.read_file(path, raw) || !decode_cel_file(raw, chunked_frames_)) {
+        IM_LOGE("WorldCelBank: cannot decode chunked cels from %s", path.c_str());
+        chunked_mode_ = false;
+        return false;
+    }
+    IM_LOGI("WorldCelBank(chunked %s): %zu frames decoded (stride=%d)",
+            path.c_str(), chunked_frames_.size(), chunked_mip_stride_);
+    return !chunked_frames_.empty();
+}
+
 bool WorldCelBank::decode_slot(int slot, RgbaImage& out) const {
+    if (chunked_mode_) {
+        if (slot < 0 || static_cast<size_t>(slot) >= chunked_frames_.size()) return false;
+        const auto& src = chunked_frames_[static_cast<size_t>(slot)];
+        if (src.w <= 0 || src.h <= 0 || src.rgba.empty()) return false;
+        out = src;
+        return true;
+    }
     if (slot < 0 || static_cast<size_t>(slot) >= offsets_.size()) return false;
     uint32_t off = offsets_[static_cast<size_t>(slot)];
     if (off == 0 || off + 8u + kCcbSize > data_.size()) return false;
@@ -203,6 +232,14 @@ bool WorldCelBank::decode_slot(int slot, RgbaImage& out) const {
 }
 
 bool WorldCelBank::decode_wall_tex(int id, RgbaImage& out) const {
+    if (chunked_mode_) {
+        if (chunked_frames_.empty()) return false;
+        int n = static_cast<int>(chunked_frames_.size());
+        int idx = (id >= 0) ? (id * chunked_mip_stride_) : 0;
+        if (idx >= n) idx = (id >= 0 ? id : 0) % n;
+        if (decode_slot(idx, out)) return true;
+        return decode_slot(idx % n, out);
+    }
     if (id < 0 || id >= 1201) return false;
     // Prefer 4x (2402+id), then 2x (1201+id), then 1x (id).
     if (decode_slot(2402 + id, out)) return true;

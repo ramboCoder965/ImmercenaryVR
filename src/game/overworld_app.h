@@ -6,6 +6,8 @@
 #include "assets/radar_maps.h"
 #include "audio/audio_engine.h"
 #include "game/doasys.h"
+#include "game/encounters.h"
+#include "game/final_encounter.h"
 #include "game/shell.h"
 #include "game/world_sim.h"
 #include "media/cinepak_player.h"
@@ -35,21 +37,28 @@ class OverworldApp {
 public:
     bool load_assets(const OperaVfs& vfs, bool start_in_overworld = true);
     bool init_gpu(VkContext& vk);
+    void sync_gpu_world(VkContext& vk);
     void shutdown_gpu(VkContext& vk);
 
-    // Advance active mode (TitleMenu / FilmTheater / Overworld / DoasysSpire / StatsScreen).
+    // Advance active mode (TitleMenu / FilmTheater / Overworld / DoasysSpire / StatsScreen / BossEncounter / FinalEncounter).
     // Returns overworld interpolation alpha in [0, 1].
     float update(float dt_sec, const PlayerInput& input, const FrontendInput& fe_in = {});
 
     // Explicit transitions
     void start_new_jump(int mode = 0, bool play_opening_film = false);
     void enter_doasys_spire();
+    bool enter_boss_encounter(int cid);
+    bool enter_final_encounter(bool use_random_start_pos = true);
     void play_film(const std::string& vfs_path, int64_t seek_marker, ShellMode return_mode);
+    void play_film_chain(const std::string& first_vfs_path, const std::string& next_vfs_path,
+                         ShellMode final_return_mode);
 
     bool is_assets_loaded() const { return assets_loaded_; }
     bool is_gpu_ready() const { return gpu_ready_; }
 
     const WorldB3D& world() const { return world_; }
+    const WorldB3D& active_world() const;
+    const WorldCelBank& active_cel_bank() const;
     const MoversB3D& movers_b3d() const { return movers_b3d_; }
     const FloorAssets& floor() const { return floor_; }
     const RadarMaps& radar() const { return radar_; }
@@ -60,6 +69,10 @@ public:
     GameShell& shell() { return shell_; }
     const DoasysEngine& doasys() const { return doasys_; }
     DoasysEngine& doasys() { return doasys_; }
+    const EncounterManager& encounters() const { return encounters_; }
+    EncounterManager& encounters() { return encounters_; }
+    const FinalEncounter& final_encounter() const { return final_encounter_; }
+    FinalEncounter& final_encounter() { return final_encounter_; }
     const CinepakPlayer& film() const { return film_; }
     CinepakPlayer& film() { return film_; }
     AudioEngine& audio() { return audio_; }
@@ -82,6 +95,8 @@ private:
     WorldSim sim_;
     GameShell shell_;
     DoasysEngine doasys_;
+    EncounterManager encounters_;
+    FinalEncounter final_encounter_;
     CinepakPlayer film_;
     AudioEngine audio_;
 
@@ -90,9 +105,12 @@ private:
     VkFrontend frontend_;
 
     ShellMode film_return_mode_ = ShellMode::TitleMenu;
+    std::string queued_next_film_;
+    ShellMode queued_return_mode_ = ShellMode::TitleMenu;
     double sim_accum_ = 0.0;
     bool assets_loaded_ = false;
     bool gpu_ready_ = false;
+    bool geometry_dirty_ = false;
 };
 
 }  // namespace im

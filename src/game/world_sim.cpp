@@ -66,6 +66,64 @@ void WorldSim::teleport_player(float wx, float wy, float yaw_deg) {
     speed_3do_ = 0.0f;
 }
 
+void WorldSim::set_world_bounds(int32_t min_x, int32_t max_x, int32_t min_y, int32_t max_y) {
+    min_x_ = min_x;
+    max_x_ = max_x;
+    min_y_ = min_y;
+    max_y_ = max_y;
+}
+
+int WorldSim::spawn_boss_mover(int cid, int rank, float wx, float wy, float ground_offset) {
+    MoverState m{};
+    m.x = m.prev_x = static_cast<int32_t>(wx * 65536.0f);
+    m.y = m.prev_y = static_cast<int32_t>(wy * 65536.0f);
+    m.cid = cid;
+    m.crowd = -1;
+    m.gait = 2;
+    m.rate = 0x3800;
+    m.rank = rank;
+    m.alarmed = true;
+    m.decide_at = static_cast<int>(tick_) + 20;
+    m.aim_at = static_cast<int>(tick_) + 10;
+    m.next_shoot_tick = tick_ + 45;
+
+    if (movers_b3d_ && cid >= 0 && static_cast<size_t>(cid) < movers_b3d_->classes.size()) {
+        const auto& cls = movers_b3d_->classes[static_cast<size_t>(cid)];
+        size_t slot = (cls.anims.size() > 1) ? 1 : 0;
+        if (slot < cls.anims.size()) {
+            const auto& an = cls.anims[slot];
+            m.width = static_cast<float>(an.width_f16) / 65536.0f;
+            m.height = static_cast<float>(an.height_f16) / 65536.0f;
+            m.ground_offset = static_cast<float>(an.ground_f16) / 65536.0f;
+            m.step = an.rate_f16 > 0 ? an.rate_f16 : 0x10000;
+        }
+        // Exact PerfectMovers.B3D D/O/A bytes at stats[4..6] (docs/20 §7: +0x1c..+0x1e)
+        int base_d = std::max<int>(20, cls.stats[4]);
+        int base_o = std::max<int>(20, cls.stats[5]);
+        int base_a = std::max<int>(16, cls.stats[6]);
+        m.d = m.dmax = base_d << 16;
+        m.o = m.omax = base_o << 16;
+        m.a = m.amax = base_a << 16;
+    } else {
+        m.d = m.dmax = 40 << 16;
+        m.o = m.omax = 40 << 16;
+        m.a = m.amax = 40 << 16;
+    }
+    if (ground_offset > 0.0f) m.ground_offset = ground_offset;
+    if (m.width <= 0.1f) m.width = 9.0f;
+    if (m.height <= 0.1f) m.height = 16.0f;
+    int ang = atan2_3do(static_cast<int>(x_ - wx), static_cast<int>(y_ - wy)) & 0xff;
+    set_mover_heading(m, ang << 16);
+    m.dest_x = static_cast<int>(x_);
+    m.dest_y = static_cast<int>(y_);
+    movers_.push_back(m);
+    return static_cast<int>(movers_.size() - 1);
+}
+
+void WorldSim::restore_overworld_movers(const MoversB3D& movers_b3d, RadarMaps& radar) {
+    spawn_initial_movers(movers_b3d, radar);
+}
+
 void WorldSim::apply_player_impulse(float dx, float dy, const RadarMaps& radar) {
     int32_t nx = static_cast<int32_t>(std::floor(x_ + dx));
     int32_t cy = static_cast<int32_t>(std::floor(y_));
@@ -266,7 +324,8 @@ void WorldSim::init(const WorldB3D& world, const MoversB3D& movers_b3d,
     x_ = prev_x_ = 0.0f;
     y_ = prev_y_ = -200.0f;
     yaw_deg_ = 90.0f;
-    bool in_lake = (floor.tile_at_world(x_, y_) == kLakeTile);
+    bool in_lake = (!in_encounter_ || radar.mode() != RadarMapMode::ArenaBounds) &&
+                   (floor.tile_at_world(x_, y_) == kLakeTile);
     eye_z_ = prev_eye_z_ = in_lake ? 2.0f : 6.0f;
 
     speed_3do_ = 0.0f;
@@ -284,6 +343,8 @@ void WorldSim::init(const WorldB3D& world, const MoversB3D& movers_b3d,
     pause_cursor_ = 0;
     game_over_ = false;
     return_to_lab_ = false;
+    in_encounter_ = false;
+    is_final_encounter_ = false;
     shape_cache_[0] = 0;
     shape_cache_[1] = 1;
 
@@ -493,7 +554,8 @@ void WorldSim::step_tick(const PlayerInput& input, const FloorAssets& floor, Rad
     float rx = fy;
     float ry = -fx;
 
-    bool in_lake = (floor.tile_at_world(x_, y_) == kLakeTile);
+    bool in_lake = (!in_encounter_ || radar.mode() != RadarMapMode::ArenaBounds) &&
+                   (floor.tile_at_world(x_, y_) == kLakeTile);
     float dx = 0.0f, dy = 0.0f;
     float cur_agility = save_.a_float();
     int32_t speed_for_tick_f16 = 0;
@@ -545,6 +607,7 @@ void WorldSim::step_tick(const PlayerInput& input, const FloorAssets& floor, Rad
         }
     }
 
+    radar.set_lieutenant_flags(save_.flags);
     radar.look_from(static_cast<int32_t>(std::floor(x_)), static_cast<int32_t>(std::floor(y_)));
     if (std::abs(dx) > 1e-6f) {
         int32_t nx = static_cast<int32_t>(std::floor(x_ + dx));
@@ -557,8 +620,11 @@ void WorldSim::step_tick(const PlayerInput& input, const FloorAssets& floor, Rad
         if ((radar.probe_at(cx, ny) & 1) && radar.inside_world(cx, ny)) y_ += dy;
     }
 
-    // Smooth eye height transition (6.0 normal, 2.0 in lake)
-    float target_z = (floor.tile_at_world(x_, y_) == kLakeTile) ? 2.0f : 6.0f;
+    // Smooth eye height transition (6.0 normal, 2.0 in lake; instanced arenas stay dry at 6.0)
+    float target_z = ((!in_encounter_ || radar.mode() != RadarMapMode::ArenaBounds) &&
+                      floor.tile_at_world(x_, y_) == kLakeTile)
+                         ? 2.0f
+                         : 6.0f;
     eye_z_ += (target_z - eye_z_) * 0.15f;
 
     // Run GameTick (0x01c764): Agility drain/refill & game over check
@@ -606,21 +672,23 @@ void WorldSim::step_tick(const PlayerInput& input, const FloorAssets& floor, Rad
         lake_phase_ = (lake_phase_ + 1) & 3;
     }
 
-    // Step wandering crowd centers
-    for (int i = 0; i < 4; ++i) {
-        auto& c = crowds_[i];
-        if (static_cast<int>(tick_) >= c.retarget_at) {
-            c.retarget_at = static_cast<int>(tick_) + 0x4b0;
-            int dir = static_cast<int>(rng_.bits(3));
-            static const int kDx[8] = {256, 256, 0, -256, -256, -256, 0, 256};
-            static const int kDy[8] = {0, 256, 256, 256, 0, -256, -256, -256};
-            c.target_x = std::clamp(c.x + kDx[dir], min_x_ + 128, max_x_ - 128);
-            c.target_y = std::clamp(c.y + kDy[dir], min_y_ + 128, max_y_ - 128);
+    // Step wandering crowd centers (overworld only — no rithm ecology inside boss arenas or p1e)
+    if (!in_encounter_ && !is_final_encounter_) {
+        for (int i = 0; i < 4; ++i) {
+            auto& c = crowds_[i];
+            if (static_cast<int>(tick_) >= c.retarget_at) {
+                c.retarget_at = static_cast<int>(tick_) + 0x4b0;
+                int dir = static_cast<int>(rng_.bits(3));
+                static const int kDx[8] = {256, 256, 0, -256, -256, -256, 0, 256};
+                static const int kDy[8] = {0, 256, 256, 256, 0, -256, -256, -256};
+                c.target_x = std::clamp(c.x + kDx[dir], min_x_ + 128, max_x_ - 128);
+                c.target_y = std::clamp(c.y + kDy[dir], min_y_ + 128, max_y_ - 128);
+            }
+            if (c.x < c.target_x) ++c.x;
+            else if (c.x > c.target_x) --c.x;
+            if (c.y < c.target_y) ++c.y;
+            else if (c.y > c.target_y) --c.y;
         }
-        if (c.x < c.target_x) ++c.x;
-        else if (c.x > c.target_x) --c.x;
-        if (c.y < c.target_y) ++c.y;
-        else if (c.y > c.target_y) --c.y;
     }
 
     // Step all living movers
@@ -631,10 +699,12 @@ void WorldSim::step_tick(const PlayerInput& input, const FloorAssets& floor, Rad
     // Step combat: projectiles, AoE, Huffman collection, weapon pickups, enemy fire
     combat_.step_tick(*this, radar, game_mode_);
 
-    // Update saved position snapshot
-    save_.saved_x = static_cast<int32_t>(std::floor(x_));
-    save_.saved_y = static_cast<int32_t>(std::floor(y_));
-    save_.saved_facing = (static_cast<int32_t>(yaw_deg_ * (256.0f / 360.0f)) & 0xff);
+    // Update saved position snapshot (overworld only; don't clobber overworld return coords during instanced arenas)
+    if (!in_encounter_ && !is_final_encounter_) {
+        save_.saved_x = static_cast<int32_t>(std::floor(x_));
+        save_.saved_y = static_cast<int32_t>(std::floor(y_));
+        save_.saved_facing = (static_cast<int32_t>(yaw_deg_ * (256.0f / 360.0f)) & 0xff);
+    }
 
     ++tick_;
 }

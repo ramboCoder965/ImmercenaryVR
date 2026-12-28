@@ -1,6 +1,7 @@
 #include "assets/b3d_loader.h"
 #include "core/log.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -374,6 +375,148 @@ bool WorldB3D::load(const OperaVfs& vfs, const std::string& path) {
     IM_LOGI("WorldB3D(%s): %d records, %zu quads, %zu props, %zu items, %d failures",
             path.c_str(), record_count, quads.size(), props.size(), items.size(), failed_ranges);
     return failed_ranges == 0;
+}
+
+bool WorldB3D::load_encounter_b3d2(const OperaVfs& vfs, const std::string& path, bool is_medusa) {
+    std::vector<uint8_t> d;
+    if (!vfs.read_file(path, d) || d.size() < 12) {
+        IM_LOGE("WorldB3D(b3d2): cannot read %s", path.c_str());
+        return false;
+    }
+
+    size_t pos = 0;
+    auto rd_next_u32 = [&](uint32_t& out) -> bool {
+        if (pos + 4 > d.size()) return false;
+        out = rd_u32(d.data() + pos);
+        pos += 4;
+        return true;
+    };
+    auto rd_next_i32 = [&](int32_t& out) -> bool {
+        if (pos + 4 > d.size()) return false;
+        out = rd_i32(d.data() + pos);
+        pos += 4;
+        return true;
+    };
+
+    // Exact 0x031a74 lattice seeding: 256 vertices running -128..112 in steps of 16.
+    std::vector<std::array<float, 2>> verts;
+    verts.reserve(512);
+    for (int y = 0; y < 16; ++y) {
+        for (int x = 0; x < 16; ++x) {
+            verts.push_back({static_cast<float>(x * 16 - 128), static_cast<float>(y * 16 - 128)});
+        }
+    }
+
+    uint32_t n_verts = 0;
+    if (!rd_next_u32(n_verts) || n_verts > 4096) return false;
+    for (uint32_t i = 0; i < n_verts; ++i) {
+        int32_t vx = 0, vy = 0;
+        if (!rd_next_i32(vx) || !rd_next_i32(vy)) return false;
+        verts.push_back({static_cast<float>(vx), static_cast<float>(vy)});
+    }
+
+    quads.clear();
+    props.clear();
+    items.clear();
+    record_count = 0;
+    failed_ranges = 0;
+    min_x = -128; max_x = 128;
+    min_y = -128; max_y = 128;
+    cell_w = 256; cell_h = 256;
+
+    auto push_wall = [&](int32_t a, int32_t b, int32_t c, int32_t tex) {
+        size_t va = static_cast<size_t>(a >> 1);
+        size_t vb = static_cast<size_t>(b >> 1);
+        if (a < 0 || b < 0 || va >= verts.size() || vb >= verts.size()) return;
+        constexpr float kWallH = 15.0f;  // 0xf0000 in 0x031ba0
+        WorldQuad q{};
+        q.v[0] = {verts[va][0], verts[va][1], kWallH};
+        q.v[1] = {verts[vb][0], verts[vb][1], kWallH};
+        q.v[2] = {verts[vb][0], verts[vb][1], 0.0f};
+        q.v[3] = {verts[va][0], verts[va][1], 0.0f};
+        q.angle = static_cast<int8_t>((c >> 16) & 0xff);
+        q.tex_id = static_cast<int16_t>(tex);
+        q.face_flags = 0;
+        quads.push_back(q);
+        ++record_count;
+    };
+
+    uint32_t c0 = 0, c1 = 0, c2 = 0, c3 = 0;
+    if (is_medusa) {
+        if (!rd_next_u32(c0)) return false;
+    } else {
+        if (!rd_next_u32(c0) || !rd_next_u32(c1) || !rd_next_u32(c2) || !rd_next_u32(c3)) return false;
+    }
+
+    // Read c0 walls with optional 'NEWO' (0x4e45574f) object group markers
+    for (uint32_t i = 0; i < c0; ++i) {
+        uint32_t peek = 0;
+        if (pos + 4 > d.size()) { ++failed_ranges; break; }
+        peek = rd_u32(d.data() + pos);
+        if (peek == 0x4e45574fu) pos += 4;  // 'NEWO'
+        int32_t a = 0, b = 0, c = 0, t = 0;
+        if (!rd_next_i32(a) || !rd_next_i32(b) || !rd_next_i32(c) || !rd_next_i32(t)) {
+            ++failed_ranges;
+            break;
+        }
+        push_wall(a, b, c, t);
+    }
+
+    if (is_medusa) {
+        uint32_t n_groups = 0, n_walls = 0;
+        if (rd_next_u32(n_groups) && rd_next_u32(n_walls)) {
+            for (uint32_t g = 0; g < n_groups; ++g) {
+                for (uint32_t w = 0; w < n_walls; ++w) {
+                    int32_t a = 0, b = 0, c = 0, t = 0;
+                    if (!rd_next_i32(a) || !rd_next_i32(b) || !rd_next_i32(c) || !rd_next_i32(t)) {
+                        ++failed_ranges;
+                        break;
+                    }
+                    push_wall(a, b, c, t);
+                }
+            }
+        }
+    } else {
+        for (uint32_t i = 0; i < c1; ++i) {
+            int32_t a = 0, b = 0, c = 0, t = 0;
+            if (!rd_next_i32(a) || !rd_next_i32(b) || !rd_next_i32(c) || !rd_next_i32(t)) {
+                ++failed_ranges;
+                break;
+            }
+            push_wall(a, b, c, t);
+        }
+    }
+
+    IM_LOGI("WorldB3D(b3d2 %s): %u file verts, %zu quads, %d failures",
+            path.c_str(), n_verts, quads.size(), failed_ranges);
+    return !quads.empty() && failed_ranges == 0;
+}
+
+void WorldB3D::append_arena_perimeter(float x0, float x1, float y0, float y1, float height,
+                                      int16_t tex_id, int subdivisions) {
+    subdivisions = std::max(1, subdivisions);
+    auto add_edge = [&](float ax, float ay, float bx, float by, int8_t ang) {
+        for (int i = 0; i < subdivisions; ++i) {
+            float t0 = static_cast<float>(i) / static_cast<float>(subdivisions);
+            float t1 = static_cast<float>(i + 1) / static_cast<float>(subdivisions);
+            float px0 = ax + (bx - ax) * t0;
+            float py0 = ay + (by - ay) * t0;
+            float px1 = ax + (bx - ax) * t1;
+            float py1 = ay + (by - ay) * t1;
+            WorldQuad q{};
+            q.v[0] = {px1, py1, height};
+            q.v[1] = {px0, py0, height};
+            q.v[2] = {px0, py0, 0.0f};
+            q.v[3] = {px1, py1, 0.0f};
+            q.angle = ang;
+            q.tex_id = tex_id;
+            quads.push_back(q);
+        }
+    };
+    add_edge(x0, y1, x1, y1, 64);
+    add_edge(x1, y1, x1, y0, 0);
+    add_edge(x1, y0, x0, y0, -63);
+    add_edge(x0, y0, x0, y1, -127);
 }
 
 bool MoversB3D::load(const OperaVfs& vfs, const std::string& path) {

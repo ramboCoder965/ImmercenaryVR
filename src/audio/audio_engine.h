@@ -33,6 +33,9 @@ enum SfxId : int {
     SFX_TUBE_ZAP,
     SFX_TUBE_RING,
     SFX_TUBE_HEART,
+    SFX_FLY_BUZZ,
+    SFX_MEDUSA_DOORS,
+    SFX_TESLA_SPARK,
     SFX_COUNT
 };
 

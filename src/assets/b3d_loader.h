@@ -63,6 +63,14 @@ struct WorldB3D {
     std::vector<ItemSpawn> items;
 
     bool load(const OperaVfs& vfs, const std::string& path = "Perfect/CondensedPerfectWorld.B3D");
+
+    // Second-family streamed encounter B3D loader (docs/10-second-b3d-family.md):
+    // Supports MedusaEncounter.B3D (is_medusa=true), ChameleonEncounter.B3D, and RibertoEncounter.B3D.
+    bool load_encounter_b3d2(const OperaVfs& vfs, const std::string& path, bool is_medusa = false);
+
+    // Append a closed rectangular arena wall perimeter (used for Balkan's open-court arena).
+    void append_arena_perimeter(float x0, float x1, float y0, float y1, float height = 18.0f,
+                                int16_t tex_id = 0, int subdivisions = 8);
 };
 
 struct MoverAnimInfo {

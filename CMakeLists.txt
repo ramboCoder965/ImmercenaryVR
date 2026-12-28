@@ -89,6 +89,8 @@ set(IM_CORE_SOURCES
     src/game/combat.cpp
     src/game/shell.cpp
     src/game/doasys.cpp
+    src/game/encounters.cpp
+    src/game/final_encounter.cpp
     src/game/world_sim.cpp
     src/game/overworld_app.cpp
     src/render/texture_atlas.cpp
@@ -199,6 +201,13 @@ else()
         tests/phase3_tests.cpp
     )
     target_link_libraries(immercenary_phase3_tests PRIVATE
+        immercenary_core
+    )
+
+    add_executable(immercenary_phase4_tests
+        tests/phase4_tests.cpp
+    )
+    target_link_libraries(immercenary_phase4_tests PRIVATE
         immercenary_core
     )
 endif()

@@ -71,6 +71,12 @@ public:
               const FloorAssets& floor,
               const OverworldSprites& sprites);
 
+    // Hot-swap active arena walls & wall texture atlas (Overworld <-> Boss Arena <-> P1E) without leaking Vulkan memory.
+    bool reload_world_geometry(VkContext& vk,
+                               const WorldB3D& world,
+                               const WorldCelBank& bank,
+                               const FloorAssets& floor);
+
     void shutdown(VkContext& vk);
 
     // Build dynamic floor, sprite & 3D FX vertex buffers once per rendered frame (before drawing left/right eyes).
@@ -112,8 +118,10 @@ private:
                        VkMemoryPropertyFlags props, GpuBuffer& out, bool map = false);
     void destroy_buffer(VkContext& vk, GpuBuffer& buf);
     bool upload_atlas(VkContext& vk, const TextureAtlas& atlas, GpuTexture& out);
-    void destroy_texture(VkContext& vk, GpuTexture& tex);
+    void destroy_texture(VkContext& vk, GpuTexture& tex, bool keep_desc_set = false);
 
+    void rebuild_wall_atlas_and_mesh(VkContext& vk, const WorldB3D& world, const WorldCelBank& bank,
+                                     const FloorAssets& floor);
     void build_static_walls(VkContext& vk, const WorldB3D& world, const WorldCelBank& bank,
                             const FloorAssets& floor, const OverworldSprites& sprites);
     void build_fx_geometry(const WorldSim& sim, float alpha, const VrHandVisual* vr_hands);

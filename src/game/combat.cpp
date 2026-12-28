@@ -355,6 +355,16 @@ void CombatSystem::crash_mover(WorldSim& sim, const RadarMaps& radar, int mover_
     MoverState& m = sim.movers()[static_cast<size_t>(mover_idx)];
     if (m.crashed) return;
 
+    // Exact CrashMover refusal (0x00b518..0x00b52c, docs/20 §7):
+    // Lieutenants (cid 6..14) CANNOT be killed in the overworld — Defense is reset to 0x1000!
+    if (m.cid >= 6 && m.cid <= 14 && !sim.in_encounter()) {
+        m.d = 0x1000;
+        if (killed_by_player) {
+            post_banner(sim.save(), "LIEUTENANT RETREATS TO TERRITORY!", true, sim.tick_count(), 120);
+        }
+        return;
+    }
+
     m.crashed = true;
     m.huffman_available = true;
     m.huffman_expire_tick = sim.tick_count() + 1800;  // 30 seconds to collect Huffman static
@@ -386,6 +396,14 @@ void CombatSystem::resolve_mover_hit(WorldSim& sim, const RadarMaps& radar, int 
     if (mover_idx < 0 || static_cast<size_t>(mover_idx) >= sim.movers().size()) return;
     MoverState& m = sim.movers()[static_cast<size_t>(mover_idx)];
     if (m.crashed) return;
+
+    // Boss invulnerability windows (Tesla/Balkan shield, PerfectFemale liquid-metal melt)
+    if (m.invulnerable) {
+        if (sim.audio()) {
+            sim.audio()->play_sfx(SFX_HIT_BLDG, 0.7f);
+        }
+        return;
+    }
 
     // Special non-damage weapons
     if (p.weapon_id == WPN_STUNYA) {

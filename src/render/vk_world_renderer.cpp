@@ -182,14 +182,16 @@ bool VkWorldRenderer::upload_atlas(VkContext& vk, const TextureAtlas& atlas, Gpu
         return false;
     }
 
-    VkDescriptorSetAllocateInfo dsai{};
-    dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    dsai.descriptorPool = desc_pool_;
-    dsai.descriptorSetCount = 1;
-    dsai.pSetLayouts = &desc_layout_;
-    if (vkAllocateDescriptorSets(vk.device(), &dsai, &out.desc_set) != VK_SUCCESS) {
-        destroy_texture(vk, out);
-        return false;
+    if (out.desc_set == VK_NULL_HANDLE) {
+        VkDescriptorSetAllocateInfo dsai{};
+        dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        dsai.descriptorPool = desc_pool_;
+        dsai.descriptorSetCount = 1;
+        dsai.pSetLayouts = &desc_layout_;
+        if (vkAllocateDescriptorSets(vk.device(), &dsai, &out.desc_set) != VK_SUCCESS) {
+            destroy_texture(vk, out);
+            return false;
+        }
     }
 
     VkDescriptorImageInfo dii{};
@@ -208,11 +210,13 @@ bool VkWorldRenderer::upload_atlas(VkContext& vk, const TextureAtlas& atlas, Gpu
     return true;
 }
 
-void VkWorldRenderer::destroy_texture(VkContext& vk, GpuTexture& tex) {
+void VkWorldRenderer::destroy_texture(VkContext& vk, GpuTexture& tex, bool keep_desc_set) {
+    VkDescriptorSet saved_ds = keep_desc_set ? tex.desc_set : VK_NULL_HANDLE;
     if (tex.view != VK_NULL_HANDLE) vkDestroyImageView(vk.device(), tex.view, nullptr);
     if (tex.image != VK_NULL_HANDLE) vkDestroyImage(vk.device(), tex.image, nullptr);
     if (tex.memory != VK_NULL_HANDLE) vkFreeMemory(vk.device(), tex.memory, nullptr);
     tex = {};
+    tex.desc_set = saved_ds;
 }
 
 bool VkWorldRenderer::create_pipeline(VkContext& vk) {
@@ -487,8 +491,11 @@ bool VkWorldRenderer::create_fx_pipeline(VkContext& vk) {
     return true;
 }
 
-void VkWorldRenderer::build_static_walls(VkContext& vk, const WorldB3D& world, const WorldCelBank& bank,
-                                         const FloorAssets& floor, const OverworldSprites& sprites) {
+void VkWorldRenderer::rebuild_wall_atlas_and_mesh(VkContext& vk, const WorldB3D& world,
+                                                  const WorldCelBank& bank, const FloorAssets& floor) {
+    wall_rects_.clear();
+    wall_index_count_ = 0;
+
     TextureAtlas wf_atlas(4096, 4096);
     fallback_rect_ = wf_atlas.add_solid(120, 128, 145, 255);
 
@@ -530,41 +537,6 @@ void VkWorldRenderer::build_static_walls(VkContext& vk, const WorldB3D& world, c
     IM_LOGI("Packed %d/%zu unique wall/bank textures + 19 floor tiles into 4096x4096 atlas",
             packed_walls, wall_imgs.size());
     upload_atlas(vk, wf_atlas, wall_floor_tex_);
-
-    TextureAtlas sp_atlas(4096, 4096);
-    static_obj_rects_.resize(sprites.static_near.size());
-    for (size_t i = 0; i < 27; ++i) prop_anim_rects_[i].resize(sprites.prop_anims[i].frames.size());
-    for (size_t cid = 0; cid < 19; ++cid) char_run_rects_[cid].resize(sprites.char_run[cid].frames.size());
-
-    struct SpriteEntry {
-        const RgbaImage* img;
-        AtlasRect* dst;
-    };
-    std::vector<SpriteEntry> sp_list;
-    for (size_t i = 0; i < sprites.static_near.size(); ++i) {
-        sp_list.push_back({&sprites.static_near[i], &static_obj_rects_[i]});
-    }
-    for (size_t i = 0; i < 27; ++i) {
-        const auto& frames = sprites.prop_anims[i].frames;
-        for (size_t f = 0; f < frames.size(); ++f) {
-            sp_list.push_back({&frames[f], &prop_anim_rects_[i][f]});
-        }
-    }
-    for (size_t cid = 0; cid < 19; ++cid) {
-        const auto& frames = sprites.char_run[cid].frames;
-        for (size_t f = 0; f < frames.size(); ++f) {
-            sp_list.push_back({&frames[f], &char_run_rects_[cid][f]});
-        }
-    }
-    std::sort(sp_list.begin(), sp_list.end(),
-              [](const SpriteEntry& a, const SpriteEntry& b) { return a.img->h > b.img->h; });
-    int packed_sprites = 0;
-    for (const auto& se : sp_list) {
-        *se.dst = sp_atlas.add(*se.img);
-        if (se.dst->valid) ++packed_sprites;
-    }
-    IM_LOGI("Packed %d/%zu sprite frames into 4096x4096 sprite atlas", packed_sprites, sp_list.size());
-    upload_atlas(vk, sp_atlas, sprite_tex_);
 
     std::vector<WorldVertex> verts;
     std::vector<uint32_t> inds;
@@ -608,7 +580,60 @@ void VkWorldRenderer::build_static_walls(VkContext& vk, const WorldB3D& world, c
                       wall_ib_, true);
         std::memcpy(wall_ib_.mapped, inds.data(), static_cast<size_t>(ib_sz));
     }
-    IM_LOGI("VkWorldRenderer: built static city mesh (%zu verts, %u indices)", verts.size(), wall_index_count_);
+    IM_LOGI("VkWorldRenderer: built static arena/city mesh (%zu verts, %u indices)", verts.size(), wall_index_count_);
+}
+
+bool VkWorldRenderer::reload_world_geometry(VkContext& vk,
+                                            const WorldB3D& world,
+                                            const WorldCelBank& bank,
+                                            const FloorAssets& floor) {
+    if (vk.device() == VK_NULL_HANDLE || pipeline_ == VK_NULL_HANDLE) return false;
+    vkDeviceWaitIdle(vk.device());
+    destroy_buffer(vk, wall_vb_);
+    destroy_buffer(vk, wall_ib_);
+    destroy_texture(vk, wall_floor_tex_, true);  // reuse existing descriptor set!
+    rebuild_wall_atlas_and_mesh(vk, world, bank, floor);
+    return true;
+}
+
+void VkWorldRenderer::build_static_walls(VkContext& vk, const WorldB3D& world, const WorldCelBank& bank,
+                                         const FloorAssets& floor, const OverworldSprites& sprites) {
+    rebuild_wall_atlas_and_mesh(vk, world, bank, floor);
+
+    TextureAtlas sp_atlas(4096, 4096);
+    static_obj_rects_.resize(sprites.static_near.size());
+    for (size_t i = 0; i < 27; ++i) prop_anim_rects_[i].resize(sprites.prop_anims[i].frames.size());
+    for (size_t cid = 0; cid < 19; ++cid) char_run_rects_[cid].resize(sprites.char_run[cid].frames.size());
+
+    struct SpriteEntry {
+        const RgbaImage* img;
+        AtlasRect* dst;
+    };
+    std::vector<SpriteEntry> sp_list;
+    for (size_t i = 0; i < sprites.static_near.size(); ++i) {
+        sp_list.push_back({&sprites.static_near[i], &static_obj_rects_[i]});
+    }
+    for (size_t i = 0; i < 27; ++i) {
+        const auto& frames = sprites.prop_anims[i].frames;
+        for (size_t f = 0; f < frames.size(); ++f) {
+            sp_list.push_back({&frames[f], &prop_anim_rects_[i][f]});
+        }
+    }
+    for (size_t cid = 0; cid < 19; ++cid) {
+        const auto& frames = sprites.char_run[cid].frames;
+        for (size_t f = 0; f < frames.size(); ++f) {
+            sp_list.push_back({&frames[f], &char_run_rects_[cid][f]});
+        }
+    }
+    std::sort(sp_list.begin(), sp_list.end(),
+              [](const SpriteEntry& a, const SpriteEntry& b) { return a.img->h > b.img->h; });
+    int packed_sprites = 0;
+    for (const auto& se : sp_list) {
+        *se.dst = sp_atlas.add(*se.img);
+        if (se.dst->valid) ++packed_sprites;
+    }
+    IM_LOGI("Packed %d/%zu sprite frames into 4096x4096 sprite atlas", packed_sprites, sp_list.size());
+    upload_atlas(vk, sp_atlas, sprite_tex_);
 }
 
 bool VkWorldRenderer::init(VkContext& vk,
@@ -782,25 +807,36 @@ void VkWorldRenderer::build_fx_geometry(const WorldSim& sim, float alpha, const 
         push_octahedron(c, 0.42f, -t * 6.0f, {1.0f, 1.0f, 1.0f, 0.95f});
     }
 
-    // 3. World weapon pickups (64 slots in SaveState)
-    const auto& save = sim.save();
-    for (int i = 0; i < SaveState::kPickupCount; ++i) {
-        int wid = 0, wx = 0, wy = 0;
-        bool present = false, taken = false;
-        SaveState::unpack_pickup_word(save.pickups[static_cast<size_t>(i)], wid, wx, wy, present, taken);
-        if (!present || wid < 1 || wid > 12) continue;
-        float dx = static_cast<float>(wx) - px;
-        float dy = static_cast<float>(wy) - py;
-        if (dx * dx + dy * dy > max_d2) continue;
-        float bob = 4.0f + 0.9f * std::sin(t * 3.2f + static_cast<float>(i));
-        glm::vec3 c = world_to_vk(static_cast<float>(wx), static_cast<float>(wy), bob);
-        glm::vec4 wc = weapon_fx_color(wid, true);
-        wc.a = 0.88f;
-        push_octahedron(c, 0.65f, t * 2.5f + static_cast<float>(i), wc);
-        // Subtle vertical locator beacon beam
-        push_beam(world_to_vk(static_cast<float>(wx), static_cast<float>(wy), 0.2f),
-                  world_to_vk(static_cast<float>(wx), static_cast<float>(wy), 8.5f),
-                  0.06f, {wc.r, wc.g, wc.b, 0.28f});
+    // 3. World weapon pickups (overworld only — disabled inside instanced boss arenas & p1e)
+    if (!sim.in_encounter() && !sim.is_final_encounter()) {
+        const auto& save = sim.save();
+        for (int i = 0; i < SaveState::kPickupCount; ++i) {
+            int wid = 0, wx = 0, wy = 0;
+            bool present = false, taken = false;
+            SaveState::unpack_pickup_word(save.pickups[static_cast<size_t>(i)], wid, wx, wy, present, taken);
+            if (!present || wid < 1 || wid > 12) continue;
+            float dx = static_cast<float>(wx) - px;
+            float dy = static_cast<float>(wy) - py;
+            if (dx * dx + dy * dy > max_d2) continue;
+            float bob = 4.0f + 0.9f * std::sin(t * 3.2f + static_cast<float>(i));
+            glm::vec3 c = world_to_vk(static_cast<float>(wx), static_cast<float>(wy), bob);
+            glm::vec4 wc = weapon_fx_color(wid, true);
+            wc.a = 0.88f;
+            push_octahedron(c, 0.65f, t * 2.5f + static_cast<float>(i), wc);
+            // Subtle vertical locator beacon beam
+            push_beam(world_to_vk(static_cast<float>(wx), static_cast<float>(wy), 0.2f),
+                      world_to_vk(static_cast<float>(wx), static_cast<float>(wy), 8.5f),
+                      0.06f, {wc.r, wc.g, wc.b, 0.28f});
+        }
+    }
+
+    // 3b. Boss invulnerability / shield aura (Tesla/Balkan shield, PerfectFemale melt puddle)
+    for (const auto& m : sim.movers()) {
+        if (m.crashed || !m.invulnerable) continue;
+        float mx = static_cast<float>(m.x) / 65536.0f;
+        float my = static_cast<float>(m.y) / 65536.0f;
+        glm::vec3 c = world_to_vk(mx, my, m.ground_offset + m.height * 0.45f);
+        push_octahedron(c, 2.2f + 0.25f * std::sin(t * 10.0f), t * 4.0f, {0.35f, 0.85f, 1.0f, 0.42f});
     }
 
     // 4. 6DoF VR Cyber-Arm / Emitter & Aiming Laser on Dominant (Right) Hand + Left Wrist Cuff
@@ -975,9 +1011,16 @@ void VkWorldRenderer::prepare_frame(const WorldB3D& world,
             view = 8 - view;
             mirror = true;
         }
+        // Chameleon stealth cloak: invisible beyond 45 units, ghostly silhouette up close
+        if (m.cloaked && (dx * dx + dy * dy) > 45.0f * 45.0f) continue;
         size_t fi = static_cast<size_t>(view * 8 + (m.phase & 7)) % frames.size();
         float crop = m.in_lake ? 0.45f : 0.0f;
-        float shade = (m.frozen || m.stunned) ? (0.55f + 0.45f * std::sin(static_cast<float>(t_sec) * 14.0f)) : 1.0f;
+        float shade = 1.0f;
+        if (m.cloaked) {
+            shade = 0.22f;
+        } else if (m.frozen || m.stunned) {
+            shade = 0.55f + 0.45f * std::sin(static_cast<float>(t_sec) * 14.0f);
+        }
         emit_billboard(mx, my, m.ground_offset, m.width, m.height, frames[fi], mirror, m.frozen, crop, shade);
     }
 

@@ -64,7 +64,7 @@ std::vector<fs::path> android_disc_candidates(android_app* app) {
 }  // namespace
 
 void android_main(struct android_app* app) {
-    IM_LOGI("Immercenary VR (Android/Quest 3/Lepton - Phase 3 Shell, Theater, DOAsys & Audio) starting...");
+    IM_LOGI("Immercenary VR (Android/Quest 3/Lepton - Phase 4 Boss Encounters & Final Encounter) starting...");
 
     AppState state{};
     app->userData = &state;
@@ -134,6 +134,7 @@ void android_main(struct android_app* app) {
             fe.next_page = in.toggle_map;
 
             float alpha = (gpu_ok && xr.is_focused()) ? world_app.update(dt, in, fe) : 0.0f;
+            if (gpu_ok) world_app.sync_gpu_world(vk);
 
             if (!xr.render_world_frame(vk,
                                        gpu_ok ? &world_app.renderer() : nullptr,
@@ -142,7 +143,7 @@ void android_main(struct android_app* app) {
                                        gpu_ok ? &world_app.shell() : nullptr,
                                        gpu_ok ? &world_app.film() : nullptr,
                                        gpu_ok ? &world_app.doasys() : nullptr,
-                                       gpu_ok ? &world_app.world() : nullptr,
+                                       gpu_ok ? &world_app.active_world() : nullptr,
                                        gpu_ok ? &world_app.floor() : nullptr,
                                        gpu_ok ? &world_app.radar() : nullptr,
                                        gpu_ok ? &world_app.sim() : nullptr,

@@ -11,13 +11,19 @@
 namespace im {
 
 enum class ShellMode : int {
-    TitleMenu = 0,     // TitleScreen.3cel + Main Menu (New Jump, Resume, Save, Load, Practice)
-    SaveLoadMenu = 1,  // 8-slot NVRAM/disk save browser ("Mission %d (%d)")
-    FilmTheater = 2,   // Playing Cinepak film (Opening, Interlude, DeathScene, GameWin, Boss film)
-    Overworld = 3,     // Live 3D overworld (`p`)
-    DoasysSpire = 4,   // Inside DOAsys Spire (healing + talking-head conversation)
-    StatsScreen = 5,   // Post-jump Stats Page 1 & Page 2 (`StatsPage1.cel`, `StatsPage2.cel`)
+    TitleMenu = 0,       // TitleScreen.3cel + Main Menu (New Jump, Resume, Save, Load, Practice)
+    SaveLoadMenu = 1,    // 8-slot NVRAM/disk save browser ("Mission %d (%d)")
+    FilmTheater = 2,     // Playing Cinepak film (Opening, Interlude, DeathScene, GameWin, Boss film)
+    Overworld = 3,       // Live 3D overworld (`p`)
+    DoasysSpire = 4,     // Inside DOAsys Spire (healing + talking-head conversation)
+    StatsScreen = 5,     // Post-jump Stats Page 1 & Page 2 (`StatsPage1.cel`, `StatsPage2.cel`)
+    BossEncounter = 6,   // Active Lieutenant Boss Encounter (`RunEncounter` 0x03c9ac)
+    FinalEncounter = 7,  // Final Encounter vs Perfect One (`p1e`)
 };
+
+inline bool is_3d_gameplay_mode(ShellMode m) {
+    return m == ShellMode::Overworld || m == ShellMode::BossEncounter || m == ShellMode::FinalEncounter;
+}
 
 struct SaveSlotSummary {
     bool occupied = false;

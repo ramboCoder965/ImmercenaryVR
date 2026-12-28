@@ -37,11 +37,35 @@ bool OverworldApp::load_assets(const OperaVfs& vfs, bool start_in_overworld) {
 
 bool OverworldApp::init_gpu(VkContext& vk) {
     if (!assets_loaded_) return false;
-    if (!renderer_.init(vk, world_, cel_bank_, floor_, sprites_)) return false;
+    if (!renderer_.init(vk, active_world(), active_cel_bank(), floor_, sprites_)) return false;
     if (!hud_.init_gpu(vk)) return false;
     if (!frontend_.init_gpu(vk)) return false;
     gpu_ready_ = true;
+    geometry_dirty_ = false;
     return true;
+}
+
+void OverworldApp::sync_gpu_world(VkContext& vk) {
+    if (!gpu_ready_ || !geometry_dirty_) return;
+    renderer_.reload_world_geometry(vk, active_world(), active_cel_bank(), floor_);
+    geometry_dirty_ = false;
+}
+
+const WorldB3D& OverworldApp::active_world() const {
+    if (encounters_.is_active() && encounters_.uses_instanced_arena()) {
+        return encounters_.arena_b3d();
+    }
+    if (final_encounter_.is_active()) {
+        return final_encounter_.p1e_world();
+    }
+    return world_;
+}
+
+const WorldCelBank& OverworldApp::active_cel_bank() const {
+    if (encounters_.is_active() && encounters_.uses_instanced_arena()) {
+        return encounters_.arena_cels();
+    }
+    return cel_bank_;
 }
 
 void OverworldApp::shutdown_gpu(VkContext& vk) {
@@ -72,8 +96,31 @@ void OverworldApp::enter_doasys_spire() {
     audio_.play_sfx(SFX_TUBE_RING, 0.8f);
 }
 
+bool OverworldApp::enter_boss_encounter(int cid) {
+    if (!vfs_) return false;
+    if (!encounters_.start_encounter(cid, *vfs_, sim_, radar_, world_)) {
+        return false;
+    }
+    shell_.set_mode(ShellMode::BossEncounter);
+    if (encounters_.uses_instanced_arena()) {
+        geometry_dirty_ = true;
+    }
+    return true;
+}
+
+bool OverworldApp::enter_final_encounter(bool use_random_start_pos) {
+    if (!vfs_) return false;
+    if (!final_encounter_.start(*vfs_, sim_, radar_, use_random_start_pos)) {
+        return false;
+    }
+    shell_.set_mode(ShellMode::FinalEncounter);
+    geometry_dirty_ = true;
+    return true;
+}
+
 void OverworldApp::play_film(const std::string& vfs_path, int64_t seek_marker, ShellMode return_mode) {
     if (!vfs_) return;
+    queued_next_film_.clear();
     film_return_mode_ = return_mode;
     audio_.stop_music();
     audio_.clear_stream_queue();
@@ -85,6 +132,26 @@ void OverworldApp::play_film(const std::string& vfs_path, int64_t seek_marker, S
     }
 }
 
+void OverworldApp::play_film_chain(const std::string& first_vfs_path, const std::string& next_vfs_path,
+                                   ShellMode final_return_mode) {
+    if (!vfs_) return;
+    queued_next_film_ = next_vfs_path;
+    queued_return_mode_ = final_return_mode;
+    film_return_mode_ = final_return_mode;
+    audio_.stop_music();
+    audio_.clear_stream_queue();
+    audio_.set_spire_synth(SpireSynthKind::None, 0.0f);
+    if (film_.open(*vfs_, first_vfs_path, -1, false)) {
+        shell_.set_mode(ShellMode::FilmTheater);
+    } else if (!next_vfs_path.empty() && film_.open(*vfs_, next_vfs_path, -1, false)) {
+        queued_next_film_.clear();
+        shell_.set_mode(ShellMode::FilmTheater);
+    } else {
+        queued_next_film_.clear();
+        shell_.set_mode(final_return_mode);
+    }
+}
+
 void OverworldApp::handle_frontend_input(const FrontendInput& fe) {
     ShellMode m = shell_.mode();
 
@@ -92,7 +159,13 @@ void OverworldApp::handle_frontend_input(const FrontendInput& fe) {
         if (fe.confirm || fe.back) {
             film_.close();
             audio_.clear_stream_queue();
-            shell_.set_mode(film_return_mode_);
+            if (!queued_next_film_.empty() && vfs_) {
+                std::string nxt = queued_next_film_;
+                queued_next_film_.clear();
+                play_film(nxt, -1, queued_return_mode_);
+            } else {
+                shell_.set_mode(film_return_mode_);
+            }
         }
         return;
     }
@@ -255,14 +328,20 @@ float OverworldApp::update(float dt_sec, const PlayerInput& input, const Fronten
     audio_.pump_device();
     update_ambient_audio();
 
-    if (shell_.mode() != ShellMode::Overworld) {
+    if (!is_3d_gameplay_mode(shell_.mode())) {
         handle_frontend_input(fe_in);
         if (shell_.mode() == ShellMode::FilmTheater) {
             film_.update(dt_sec, &audio_);
             if (film_.is_finished()) {
                 film_.close();
                 audio_.clear_stream_queue();
-                shell_.set_mode(film_return_mode_);
+                if (!queued_next_film_.empty() && vfs_) {
+                    std::string nxt = queued_next_film_;
+                    queued_next_film_.clear();
+                    play_film(nxt, -1, queued_return_mode_);
+                } else {
+                    shell_.set_mode(film_return_mode_);
+                }
             }
         } else if (shell_.mode() == ShellMode::DoasysSpire) {
             doasys_.tick_spire(sim_.save(), dt_sec, sim_.rng());
@@ -270,7 +349,7 @@ float OverworldApp::update(float dt_sec, const PlayerInput& input, const Fronten
         return 0.0f;
     }
 
-    // Overworld mode: step fixed-60 Hz simulation
+    // 3D Gameplay mode (Overworld / BossEncounter / FinalEncounter): step fixed-60 Hz simulation
     sim_accum_ += static_cast<double>(dt_sec);
     PlayerInput step_in = input;
     int steps = 0;
@@ -288,22 +367,85 @@ float OverworldApp::update(float dt_sec, const PlayerInput& input, const Fronten
         step_in.menu_select = false;
         sim_accum_ -= static_cast<double>(WorldSim::kTickDt);
         ++steps;
+
+        // Per-tick boss or final encounter AI & outcome checks
+        if (shell_.mode() == ShellMode::BossEncounter && encounters_.is_active()) {
+            EncounterOutcome out = encounters_.step_tick(sim_, radar_);
+            if (out != EncounterOutcome::Active) {
+                const bool was_instanced = encounters_.uses_instanced_arena();
+                const int defeated_cid = encounters_.active_cid();
+                encounters_.finish_encounter(out, sim_, radar_, world_, movers_b3d_);
+                if (was_instanced) geometry_dirty_ = true;
+
+                if (out == EncounterOutcome::PlayerDied) {
+                    uint32_t mask = sim_.rng().bits(6);
+                    GameShell::end_jump(sim_.save(), mask, sim_.rng());
+                    sim_.clear_transition_flags();
+                    shell_.set_stats_page(0);
+                    shell_.set_mode(ShellMode::StatsScreen);
+                    return 0.0f;
+                }
+                // Exact launchme rule: defeating Loki (cid 14 -> (flags & 0xff8) == 0) launches p1e!
+                if (out == EncounterOutcome::Victory &&
+                    (defeated_cid == 14 || (sim_.save().flags & 0xff8u) == 0)) {
+                    if (enter_final_encounter(true)) {
+                        return 0.0f;
+                    }
+                }
+                sim_.clear_transition_flags();
+                shell_.set_mode(ShellMode::Overworld);
+                return 0.0f;
+            }
+        } else if (shell_.mode() == ShellMode::FinalEncounter && final_encounter_.is_active()) {
+            FinalEncounterOutcome out = final_encounter_.step_tick(sim_, radar_);
+            if (out != FinalEncounterOutcome::Active) {
+                const uint8_t eid = final_encounter_.ending_id();
+                final_encounter_.finish(out, sim_, radar_, world_, movers_b3d_);
+                geometry_dirty_ = true;
+                sim_.clear_transition_flags();
+
+                if (out == FinalEncounterOutcome::Victory) {
+                    // Exact CinepakSubroutine 0x00000e9c ending chain:
+                    //   P1{Male,Female,Robot}Death.strm -> GameWin.strm -> StatsScreen!
+                    GameShell::end_jump(sim_.save(), 0u, sim_.rng());
+                    play_film_chain(FinalEncounter::death_film_vfs_path(eid),
+                                    GameShell::film_vfs_path(38),  // GameWin.strm
+                                    ShellMode::StatsScreen);
+                } else if (out == FinalEncounterOutcome::PlayerDied) {
+                    GameShell::end_jump(sim_.save(), sim_.rng().bits(6), sim_.rng());
+                    play_film(GameShell::film_vfs_path(39), -1, ShellMode::StatsScreen);  // DeathScene.strm
+                } else {
+                    shell_.set_mode(ShellMode::TitleMenu);
+                }
+                return 0.0f;
+            }
+        }
     }
 
-    // Check DOAsys Spire central entry (|x| < 18 && |y| < 18)
-    if (std::abs(sim_.player_x()) < 18.0f && std::abs(sim_.player_y()) < 18.0f) {
-        enter_doasys_spire();
-        return 0.0f;
-    }
+    if (shell_.mode() == ShellMode::Overworld) {
+        // Check DOAsys Spire central entry (|x| < 18 && |y| < 18)
+        if (std::abs(sim_.player_x()) < 18.0f && std::abs(sim_.player_y()) < 18.0f) {
+            enter_doasys_spire();
+            return 0.0f;
+        }
 
-    // Check Return to Lab or Crash / Game Over -> Shell end_jump -> StatsScreen
-    if (sim_.return_to_lab_requested() || sim_.is_game_over()) {
-        uint32_t mask = sim_.is_game_over() ? sim_.rng().bits(6) : 0u;
-        GameShell::end_jump(sim_.save(), mask, sim_.rng());
-        sim_.clear_transition_flags();
-        shell_.set_stats_page(0);
-        shell_.set_mode(ShellMode::StatsScreen);
-        return 0.0f;
+        // Check SetHomeBoxes (0x0226f0) / fn_0223ec overworld boss encounter trigger
+        int trig_cid = RadarMaps::check_encounter_trigger(sim_.player_x(), sim_.player_y(), sim_.save().flags);
+        if (trig_cid >= 6 && trig_cid <= 14) {
+            if (enter_boss_encounter(trig_cid)) {
+                return 0.0f;
+            }
+        }
+
+        // Check Return to Lab or Crash / Game Over -> Shell end_jump -> StatsScreen
+        if (sim_.return_to_lab_requested() || sim_.is_game_over()) {
+            uint32_t mask = sim_.is_game_over() ? sim_.rng().bits(6) : 0u;
+            GameShell::end_jump(sim_.save(), mask, sim_.rng());
+            sim_.clear_transition_flags();
+            shell_.set_stats_page(0);
+            shell_.set_mode(ShellMode::StatsScreen);
+            return 0.0f;
+        }
     }
 
     return static_cast<float>(std::clamp(sim_accum_ / static_cast<double>(WorldSim::kTickDt), 0.0, 1.0));

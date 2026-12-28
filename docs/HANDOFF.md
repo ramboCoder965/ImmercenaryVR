@@ -116,28 +116,44 @@
 
 ---
 
-## 4. Next Up: Phase 4 (Start Here After Clear!)
+### Phase 4 — COMPLETE
+- **Encounter Territory Detection & `NoEncounter*HUD.Maps` / `P1E*HUD.Maps` Switching (`src/assets/radar_maps.{h,cpp}`)**:
+  - Loaded `NoEncounterNearHUD.Maps` / `NoEncounterFarHUD.Maps` and `P1ENearHUD.Maps` / `P1EFarHUD.Maps` alongside `NearHUD.Maps` / `FarHUD.Maps`.
+  - Ported exact `HUDMapIsEncounter` (`0x01ec44`) per-cell switching across all 8 lieutenant patrol territories (bits 3..10 in `SaveState::flags`: Medusa, Tesla, Balkan, Silva, Fly, Riberto, Chameleon, Chance), verifying real disc transitions (`Medusa 3->1`, `Silva 3->0`) and zero encounter sites in `P1E`.
+  - Ported exact `SetHomeBoxes` (`0x0226f0`) + `fn_0223ec` trigger boxes for all 9 lieutenants, including Loki's exact unlock guard `(flags & 0x7f8) == 0`.
+- **Second-Family `.B3D` Loader & Boss Wall CEL Banks (`src/assets/b3d_loader.*`, `src/assets/cel_assets.*`)**:
+  - Added `WorldB3D::load_encounter_b3d2` (exact `0x031a74` 16×16 lattice `[-128..112]` + streamed file vertices + `'NEWO'` groups) for `MedusaEncounter.B3D` (319 quads), `RibertoEncounter.B3D` (155 quads), and `ChameleonEncounter.B3D` (184 quads), plus `append_arena_perimeter` for Balkan's open court.
+  - Added `WorldCelBank::load_chunked_cels` supporting all 8 chunked boss wall CEL banks (including Tesla's stride-3 mip groups) + 3 boss AIFF SFX (`FlyBuzz.aiff`, `MedusaDoorsMoving.aiff`, `SPARK.aiff`).
+- **All 9 Lieutenant Boss Encounters (`src/game/encounters.{h,cpp}`, `src/game/combat.cpp`)**:
+  - Ported `RunEncounter` (`0x03c9ac`), `LieutenantGone` (`0x03e7b0`), and `CrashMover` (`0x00b518`) overworld refusal (`d = 0x1000` outside encounters).
+  - Implemented all 9 encounters with authentic arenas & gimmicks: Medusa (pyramid/frost volleys), Tesla (power plant shield recharge + 3-way spark arc), Balkan (court rush + knockback shockwave + guard), Silva (in-place overworld ambush), Fly (aerial hover `+4.0` + buzz strafe), Riberto (spring leaps + guard), Chameleon (mansion stealth cloak + decloak ambush), Chance (cathedral dice-roll patterns), and Loki (stadium hub with Raven ally; defeating Loki clears bit 11 and auto-launches `p1e`).
+- **Final Encounter (`p1e`) — Perfect One AI & All 3 Endings (`src/game/final_encounter.{h,cpp}`)**:
+  - Loads `Perfect/P1EncWorld.B3D` (8,463 quads, 0 failures) + `P1ENearHUD.Maps`/`P1EFarHUD.Maps` + `StartPositions.dat`.
+  - Ported exact `0x0052a4` stat-to-form selector (`omax -> PerfectMale 16`, `dmax -> PerfectFemale 17`, `amax -> PerfectRobot 18` with exact tie coin flips), `0x01b9d8` 128u approach trigger & relocation (`Female -> (500, 425)`, `Robot -> (500, -600)`), and per-form combat AI (Male crab-rush volleys, Female `0xb4`-tick invulnerable melt puddle, Robot `RandomBits(6)` flip-jump height parabola).
+  - On defeat: writes exact `0x0161b4` `SaveState::ending_id` (`0`/`1`/`2`), promotes to Rank 1, and chains `P1MaleDeath.strm` / `P1FemaleDeath.strm` / `P1RobotDeath.strm` → `GameWin.strm` in `CinepakPlayer` VR Theater.
+- **Vulkan Arena Hot-Swap & Unified Integration (`src/render/vk_world_renderer.*`, `src/game/overworld_app.*`, `src/xr/xr_context.cpp`)**:
+  - Added leak-free `VkWorldRenderer::reload_world_geometry` (reusing descriptor sets across Overworld ↔ Boss Arena ↔ `p1e` swaps) and boss shield/stealth visual rendering.
+- **Verified**:
+  - `cmake --preset linux-x64 && cmake --build --preset linux-x64` — clean!
+  - `./build/linux-x64/immercenary_tests`, `immercenary_phase2_tests`, `immercenary_phase3_tests`, `immercenary_phase4_tests` — **ALL PASSED**!
+  - `./build/linux-x64/immercenary --smoke-load` — **Passed**!
+  - `platforms/android`: `./gradlew assembleDebug` — **BUILD SUCCESSFUL** (`app-debug.apk`, 1.6 MB).
 
-**Goal**: All 9 Boss Encounters (`RunEncounter` `0x03c9ac` in `p`) + Final Encounter (`p1e`, Perfect One AI & 3 endings).
+---
 
-### Concrete Phase 4 Tasks (Reference `build/decomp-c/p/all_functions.c`, `build/decomp-c/p1e/all_functions.c`, `docs/20-p1e-the-final-encounter.md`, `docs/13-hud-maps.md`)
-1. **Encounter Territory Detection & `NoEncounter*HUD.Maps` Switching (`src/assets/radar_maps.*`)**:
-   - Port `0x01ec44` territory lookup: load `NoEncounterNearHUD.Maps` / `NoEncounterFarHUD.Maps` alongside `NearHUD.Maps` / `FarHUD.Maps`, and pick per-cell tiles based on lieutenant alive bits 3..10 in `SaveState::flags` (Medusa, Tesla, Balkan, Silva, Fly, Riberto, Chameleon, Chance) so cleared territories lose their encounter sites (`3 -> 1`, Silva `3 -> 0`)!
-   - Trigger boss encounters when walking onto a `PR_ENCOUNTER` (`3`) tile inside an active lieutenant's patrol territory (or entering Loki's arena / Silva's overworld ambush).
-2. **All 9 Lieutenant Boss Encounters (`src/game/encounters.{h,cpp}`)**:
-   - Load each lieutenant's arena `.B3D` + `.CELS` (`Perfect/Medusa/*`, `Tesla/*`, `Balkan/*`, `Fly/*`, `Riberto/*`, `Chameleon/*`, `Chance/*`, `Loki/*`) + Silva's overworld encounter (`cid 9`).
-   - Decompile & port `RunEncounter` (`0x03c9ac`) and each boss's combat/gimmick behavior from `build/decomp-c/p/all_functions.c` (e.g. Medusa doors/ice trail, Tesla sparks/power plant, Balkan bounce/shield, Silva overworld chase, Fly aerial offset +4.0, Riberto, Chameleon stealth, Chance, Loki).
-   - On lieutenant defeat: clear bit `cid - 3` in `SaveState::flags`, award boss rank & Huffman static, play victory feedback, and return to overworld with territory cleared!
-3. **Final Encounter (`p1e`) — Perfect One AI & 3 Endings (`src/game/final_encounter.{h,cpp}`)**:
-   - Reference `docs/20-p1e-the-final-encounter.md` and `build/decomp-c/p1e/all_functions.c`.
-   - Load `P1E` world/arena geometry + `P1ENearHUD.Maps` / `P1EFarHUD.Maps`.
-   - Implement Perfect One AI (forms: `PerfectMale` 16 -> ending 0, `PerfectFemale` 17 -> ending 1, `PerfectRobot` 18 -> ending 2), Raven/final phase mechanics, and victory trigger setting `SaveState::set_ending_id(0|1|2)` -> playing `P1MaleDeath.strm` / `P1FemaleDeath.strm` / `P1RobotDeath.strm` + `GameWin.strm` in `CinepakPlayer` VR Theater!
-4. **Renderer & Shell Integration**:
-   - Support hot-swapping active arena `WorldB3D` + `WorldCelBank` into `VkWorldRenderer` when transitioning Overworld ↔ Boss Encounter ↔ Final Encounter (`p1e`) without leaking Vulkan resources.
-5. **Verification**: Add `tests/phase4_tests.cpp` verifying all 9 lieutenant encounter arenas & flags clearing, `NoEncounter` map switching, `p1e` Perfect One defeat & all 3 endings, plus full Linux + Quest 3 APK builds.
+## 4. Next Up: Phase 5 — Steam Frame Native ARM64, Windows x64, OpenXR Extensions, Performance & Packaging
 
-### Remaining Roadmap After Phase 4
-- **Phase 5**: Steam Frame native Linux ARM64 cross-build (`XR_FB_foveation` + `XR_EXT_eye_gaze_interaction` + Roy controllers), Windows x64 build verification, performance tuning, and packaging.
+### Concrete Phase 5 Tasks
+1. **OpenXR Advanced VR Extensions (`src/xr/xr_context.{h,cpp}`)**:
+   - Negotiate optional `XR_FB_foveation` + `XR_FB_swapchain_update_state` + `XR_FB_foveation_vulkan` (Quest 3 / Steam Frame dynamic/fixed foveated rendering at high level for crisp 90/120 Hz performance).
+   - Negotiate optional `XR_EXT_eye_gaze_interaction` (Steam Frame eye-tracking gaze pose + optional gaze-assisted reticle/aiming & HUD focus).
+   - Add Steam Frame **Roy** controller interaction profile bindings alongside Quest 3 Touch, Valve Index Knuckles, and Khronos Simple controller profiles.
+   - Add optional OpenXR refresh-rate negotiation (`XR_FB_display_refresh_rate`, targeting 90 Hz / 120 Hz when supported).
+2. **Cross-Platform Build System & Packaging (`CMakePresets.json`, `cmake/`, `scripts/`)**:
+   - Add CMake cross-compilation toolchain & preset for **Steam Frame native SteamOS 3 Linux ARM64** (`linux-arm64`) + **Windows x64** (`windows-x64` / MinGW-w64 cross-compile verification if toolchain present, plus MSVC preset).
+   - Add clean packaging script (`scripts/package_release.sh`) producing self-contained dist bundles (without copyrighted disc assets).
+3. **Performance & Robustness Hardening**:
+   - Frustum/cell culling optimization in `VkWorldRenderer`, memory/bounds/null safety audit across all loaders, VFS, audio mixer, Cinepak decoder, and gameplay state transitions, plus `tests/phase5_tests.cpp` stress & edge-case fuzzing suite!
 
 ---
 

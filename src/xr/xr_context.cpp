@@ -613,7 +613,7 @@ bool XrContext::render_world_frame(VkContext& vk_ctx,
         if (XR_SUCCEEDED(xrLocateViews(session_, &vli, &vs, view_count, &view_count, views.data()))) {
             proj_views.resize(view_count);
 
-            const bool in_theater = (shell && shell->mode() != ShellMode::Overworld && frontend && sim && hud && film && doasys);
+            const bool in_theater = (shell && !is_3d_gameplay_mode(shell->mode()) && frontend && sim && hud && film && doasys);
             const bool have_world = (!in_theater && renderer && world && floor && sim);
             glm::vec3 rig_pos(0.0f);
             glm::quat rig_rot(1.0f, 0.0f, 0.0f, 0.0f);

@@ -26,22 +26,34 @@ bool decode_cel_file(const std::vector<uint8_t>& data,
 bool parse_plut_chunks(const std::vector<uint8_t>& data,
                        std::vector<std::vector<uint8_t>>& out_pluts);
 
-// Packed wall/object CEL bank (PerfectWorld.CELS: 3,603 offset-indexed bare CCBs in 3 mip blocks).
+// Packed wall/object CEL bank (PerfectWorld.CELS: 3,603 offset-indexed bare CCBs in 3 mip blocks)
+// OR a chunked CCB encounter wall cel bank (e.g. TeslaWallCels.Cels, MedusaWallCels.Cels).
 class WorldCelBank {
 public:
     bool load(const OperaVfs& vfs, const std::string& path = "Perfect/PerfectWorld.CELS");
 
-    // Decode texture id (0..1200), preferring 4x high-detail mip (slot 2402+id), falling back to 2x / 1x.
+    // Load a chunked CCB/OFST boss arena wall CEL file (e.g. MedusaWallCels.Cels, TeslaWallCels.Cels).
+    // mip_stride = 3 for banks storing 3 mip levels consecutively per texture id (e.g. TeslaWallCels).
+    bool load_chunked_cels(const OperaVfs& vfs, const std::string& path, int mip_stride = 1);
+
+    // Decode texture id, preferring 4x high-detail mip for offset banks or indexed frame for chunked banks.
     bool decode_wall_tex(int id, RgbaImage& out) const;
 
     // Decode exact raw slot index (0..slot_count-1).
     bool decode_slot(int slot, RgbaImage& out) const;
 
-    int slot_count() const { return static_cast<int>(offsets_.size()); }
+    int slot_count() const {
+        return chunked_mode_ ? static_cast<int>(chunked_frames_.size())
+                             : static_cast<int>(offsets_.size());
+    }
+    bool is_chunked() const { return chunked_mode_; }
 
 private:
     std::vector<uint8_t> data_;
     std::vector<uint32_t> offsets_;
+    bool chunked_mode_ = false;
+    int chunked_mip_stride_ = 1;
+    std::vector<RgbaImage> chunked_frames_;
 };
 
 // Floor tile art (15 near 32x32 + 15 far 16x16), 4 animated lake palettes, and 256x256 4bpp tile map.
