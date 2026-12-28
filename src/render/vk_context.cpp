@@ -478,13 +478,20 @@ bool VkContext::submit_oneshot(const std::function<void(VkCommandBuffer)>& fn) c
 }
 
 bool VkContext::render_desktop_frame(const float clear_rgba[4], const RecordFn& record) {
-    if (swapchain_ == VK_NULL_HANDLE) return false;
+    if (device_ == VK_NULL_HANDLE || swapchain_ == VK_NULL_HANDLE) return false;
+    if (swapchain_extent_.width == 0 || swapchain_extent_.height == 0 || swapchain_targets_.empty()) {
+        return true;  // Window minimized; skip frame cleanly
+    }
     vkWaitForFences(device_, 1, &render_fence_, VK_TRUE, UINT64_MAX);
 
     uint32_t img_idx = 0;
     VkResult acq = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX, image_available_sem_, VK_NULL_HANDLE, &img_idx);
-    if (acq == VK_ERROR_OUT_OF_DATE_KHR) return true;
+    if (acq == VK_ERROR_OUT_OF_DATE_KHR) {
+        recreate_swapchain(swapchain_extent_.width, swapchain_extent_.height);
+        return true;
+    }
     if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) return false;
+    if (img_idx >= swapchain_targets_.size()) return false;
 
     vkResetFences(device_, 1, &render_fence_);
     vkResetCommandBuffer(cmd_buf_, 0);
@@ -532,7 +539,19 @@ bool VkContext::render_desktop_frame(const float clear_rgba[4], const RecordFn& 
     pi.pImageIndices = &img_idx;
 
     VkResult pres = vkQueuePresentKHR(queue_, &pi);
-    return pres == VK_SUCCESS || pres == VK_SUBOPTIMAL_KHR || pres == VK_ERROR_OUT_OF_DATE_KHR;
+    if (pres == VK_ERROR_OUT_OF_DATE_KHR || pres == VK_SUBOPTIMAL_KHR) {
+        recreate_swapchain(swapchain_extent_.width, swapchain_extent_.height);
+        return true;
+    }
+    return pres == VK_SUCCESS;
+}
+
+void VkContext::clear_xr_fb_cache() {
+    if (device_ == VK_NULL_HANDLE) return;
+    for (auto& c : xr_fb_cache_) {
+        if (c.fb != VK_NULL_HANDLE) vkDestroyFramebuffer(device_, c.fb, nullptr);
+    }
+    xr_fb_cache_.clear();
 }
 
 bool VkContext::render_xr_eye(VkImageView color_view,
@@ -540,26 +559,42 @@ bool VkContext::render_xr_eye(VkImageView color_view,
                               VkFormat format,
                               const float clear_rgba[4],
                               const RecordFn& record) {
+    if (device_ == VK_NULL_HANDLE || color_view == VK_NULL_HANDLE || extent.width == 0 || extent.height == 0) {
+        return false;
+    }
     if (format != color_format_) {
+        vkDeviceWaitIdle(device_);
+        clear_xr_fb_cache();
         color_format_ = format;
         if (!create_render_pass(color_format_, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)) return false;
     }
     if (xr_depth_.view == VK_NULL_HANDLE ||
         xr_depth_.extent.width != extent.width || xr_depth_.extent.height != extent.height) {
+        vkDeviceWaitIdle(device_);
+        clear_xr_fb_cache();
         if (!create_depth_target(xr_depth_, extent)) return false;
     }
 
-    std::array<VkImageView, 2> fb_atts = {color_view, xr_depth_.view};
     VkFramebuffer fb = VK_NULL_HANDLE;
-    VkFramebufferCreateInfo fbci{};
-    fbci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
-    fbci.renderPass = render_pass_;
-    fbci.attachmentCount = static_cast<uint32_t>(fb_atts.size());
-    fbci.pAttachments = fb_atts.data();
-    fbci.width = extent.width;
-    fbci.height = extent.height;
-    fbci.layers = 1;
-    if (vkCreateFramebuffer(device_, &fbci, nullptr, &fb) != VK_SUCCESS) return false;
+    for (const auto& c : xr_fb_cache_) {
+        if (c.color_view == color_view && c.extent.width == extent.width && c.extent.height == extent.height) {
+            fb = c.fb;
+            break;
+        }
+    }
+    if (fb == VK_NULL_HANDLE) {
+        std::array<VkImageView, 2> fb_atts = {color_view, xr_depth_.view};
+        VkFramebufferCreateInfo fbci{};
+        fbci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+        fbci.renderPass = render_pass_;
+        fbci.attachmentCount = static_cast<uint32_t>(fb_atts.size());
+        fbci.pAttachments = fb_atts.data();
+        fbci.width = extent.width;
+        fbci.height = extent.height;
+        fbci.layers = 1;
+        if (vkCreateFramebuffer(device_, &fbci, nullptr, &fb) != VK_SUCCESS) return false;
+        xr_fb_cache_.push_back({color_view, extent, fb});
+    }
 
     vkWaitForFences(device_, 1, &render_fence_, VK_TRUE, UINT64_MAX);
     vkResetFences(device_, 1, &render_fence_);
@@ -595,7 +630,6 @@ bool VkContext::render_xr_eye(VkImageView color_view,
     if (ok) {
         vkWaitForFences(device_, 1, &render_fence_, VK_TRUE, UINT64_MAX);
     }
-    vkDestroyFramebuffer(device_, fb, nullptr);
     return ok;
 }
 
@@ -603,6 +637,7 @@ void VkContext::shutdown() {
     if (device_ != VK_NULL_HANDLE) {
         vkDeviceWaitIdle(device_);
         destroy_desktop_swapchain();
+        clear_xr_fb_cache();
         destroy_depth_target(xr_depth_);
         if (image_available_sem_ != VK_NULL_HANDLE) vkDestroySemaphore(device_, image_available_sem_, nullptr);
         if (render_finished_sem_ != VK_NULL_HANDLE) vkDestroySemaphore(device_, render_finished_sem_, nullptr);

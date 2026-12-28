@@ -256,16 +256,29 @@ bool GameShell::save_to_slot(int slot_1_to_8, const SaveState& save) {
     std::snprintf(fname, sizeof(fname), "Immerce  %d (%u)",
                   slot_1_to_8, static_cast<unsigned>(save.rank()));
     std::filesystem::path dst = save_dir_ / fname;
+    std::filesystem::path tmp = save_dir_ / (std::string(fname) + ".tmp");
 
     uint8_t raw[512];
     save.serialize(raw);
-    std::ofstream f(dst, std::ios::binary | std::ios::trunc);
-    if (!f) {
-        IM_LOGE("GameShell: failed to write save file %s", dst.string().c_str());
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        if (!f) {
+            IM_LOGE("GameShell: failed to write save file %s", tmp.string().c_str());
+            return false;
+        }
+        f.write(reinterpret_cast<const char*>(raw), 512);
+        if (!f.good()) {
+            IM_LOGE("GameShell: write error saving %s", tmp.string().c_str());
+            std::filesystem::remove(tmp, ec);
+            return false;
+        }
+    }
+    std::filesystem::rename(tmp, dst, ec);
+    if (ec) {
+        IM_LOGE("GameShell: atomic rename failed for %s: %s", dst.string().c_str(), ec.message().c_str());
+        std::filesystem::remove(tmp, ec);
         return false;
     }
-    f.write(reinterpret_cast<const char*>(raw), 512);
-    f.close();
     refresh_save_slots();
     IM_LOGI("GameShell: saved slot %d (%s)", slot_1_to_8, dst.string().c_str());
     return true;

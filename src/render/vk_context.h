@@ -86,6 +86,13 @@ private:
     void destroy_depth_target(VkDepthTarget& dst);
     bool create_desktop_swapchain(uint32_t width, uint32_t height);
     void destroy_desktop_swapchain();
+    void clear_xr_fb_cache();
+
+    struct CachedXrFb {
+        VkImageView color_view = VK_NULL_HANDLE;
+        VkExtent2D extent = {0, 0};
+        VkFramebuffer fb = VK_NULL_HANDLE;
+    };
 
     VkInstance instance_ = VK_NULL_HANDLE;
     VkPhysicalDevice physical_device_ = VK_NULL_HANDLE;
@@ -111,8 +118,9 @@ private:
     VkSemaphore image_available_sem_ = VK_NULL_HANDLE;
     VkSemaphore render_finished_sem_ = VK_NULL_HANDLE;
 
-    // XR reusable depth buffer (resized automatically if eye extent changes)
+    // XR reusable depth buffer + cached eye framebuffers (zero per-frame vkCreateFramebuffer churn!)
     VkDepthTarget xr_depth_{};
+    std::vector<CachedXrFb> xr_fb_cache_;
 };
 
 }  // namespace im

@@ -540,12 +540,19 @@ void WorldSim::step_tick(const PlayerInput& input, const FloorAssets& floor, Rad
         cycle_active_weapon(-1);
     }
 
+    // Sanitize incoming analog/ray floats against NaN/Inf from hardware or XR drivers
+    auto finite_or = [](float v, float fallback = 0.0f) { return std::isfinite(v) ? v : fallback; };
+    const float in_fwd = std::clamp(finite_or(input.move_forward), -1.5f, 1.5f);
+    const float in_right = std::clamp(finite_or(input.move_right), -1.5f, 1.5f);
+    const float in_snap = finite_or(input.snap_yaw_deg);
+    const float in_turn = finite_or(input.turn_yaw);
+
     // Yaw turning (continuous + snap)
-    if (std::abs(input.snap_yaw_deg) > 1e-4f) {
-        set_yaw_deg(yaw_deg_ + input.snap_yaw_deg);
+    if (std::abs(in_snap) > 1e-4f) {
+        set_yaw_deg(yaw_deg_ + in_snap);
     }
-    if (std::abs(input.turn_yaw) > 1e-4f) {
-        set_yaw_deg(yaw_deg_ + input.turn_yaw * kTickDt);
+    if (std::abs(in_turn) > 1e-4f) {
+        set_yaw_deg(yaw_deg_ + in_turn * kTickDt);
     }
 
     double rad = static_cast<double>(yaw_deg_) * (kPi / 180.0);
@@ -565,10 +572,10 @@ void WorldSim::step_tick(const PlayerInput& input, const FloorAssets& floor, Rad
         float max_fwd = 16.0f + cur_agility * 0.125f;
         float max_rev = -4.0f - cur_agility * 0.125f;
         float accel = 0.125f + cur_agility / 1024.0f;
-        if (input.move_forward > 0.15f) {
+        if (in_fwd > 0.15f) {
             hold_ticks_ = std::min(120, hold_ticks_ + 1);
             speed_3do_ = std::min(max_fwd, speed_3do_ + accel + static_cast<float>(hold_ticks_) / 256.0f);
-        } else if (input.move_forward < -0.15f) {
+        } else if (in_fwd < -0.15f) {
             hold_ticks_ = std::min(120, hold_ticks_ + 1);
             speed_3do_ = std::max(max_rev, speed_3do_ - accel - static_cast<float>(hold_ticks_) / 256.0f);
         } else {
@@ -595,8 +602,8 @@ void WorldSim::step_tick(const PlayerInput& input, const FloorAssets& floor, Rad
         float top_units_per_sec = (can_sprint ? 32.0f : 20.0f) + agility_bonus;
         if (in_lake) top_units_per_sec *= 0.35f;
         float step_scale = top_units_per_sec * kTickDt;
-        float mf = input.move_forward;
-        float mr = input.move_right;
+        float mf = in_fwd;
+        float mr = in_right;
         float len = std::sqrt(mf * mf + mr * mr);
         if (len > 1.0f) { mf /= len; mr /= len; }
         dx = (fx * mf + rx * mr) * step_scale;
@@ -642,7 +649,10 @@ void WorldSim::step_tick(const PlayerInput& input, const FloorAssets& floor, Rad
                             : input.fire_pressed;
     if (trigger_fire) {
         float ox, oy, oz, adx, ady, adz;
-        if (input.use_aim_ray) {
+        if (input.use_aim_ray &&
+            std::isfinite(input.aim_origin_wx) && std::isfinite(input.aim_origin_wy) &&
+            std::isfinite(input.aim_origin_wz) && std::isfinite(input.aim_dir_wx) &&
+            std::isfinite(input.aim_dir_wy) && std::isfinite(input.aim_dir_wz)) {
             ox = input.aim_origin_wx;
             oy = input.aim_origin_wy;
             oz = input.aim_origin_wz;

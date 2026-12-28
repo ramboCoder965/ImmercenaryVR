@@ -141,38 +141,59 @@
 
 ---
 
-## 4. Next Up: Phase 5 — Steam Frame Native ARM64, Windows x64, OpenXR Extensions, Performance & Packaging
+### Phase 5 — COMPLETE (All Phases Done + Full ASan/UBSan Hardening!)
+- **OpenXR Advanced VR Extensions (`src/xr/xr_context.{h,cpp}`)**:
+  - Negotiates optional `XR_FB_foveation` + `XR_FB_foveation_configuration` + `XR_FB_swapchain_update_state` (+ `XR_FB_foveation_vulkan`) and applies `MEDIUM + DYNAMIC` foveation to all Vulkan eye swapchains on Quest 3 & Steam Frame.
+  - Negotiates optional `XR_EXT_eye_gaze_interaction` (`/user/eyes_ext/input/gaze_ext/pose` action + space) with live 6DoF gaze ray tracking and gaze-aim fallback when hand controllers aren't active.
+  - Negotiates optional `XR_FB_display_refresh_rate` (preferring 90 Hz / up to 120 Hz).
+  - Supports **Valve Steam Frame (Roy)** (`/interaction_profiles/valve/steam_frame_controller`), **Meta Quest 3 Touch**, **Valve Index**, and **Khronos Simple** interaction profiles.
+- **Vulkan Performance & Lifecycle Hardening (`src/render/vk_context.*`, `src/render/vk_world_renderer.*`)**:
+  - Cached XR eye `VkFramebuffer`s per `(VkImageView, VkExtent2D)` eliminating per-frame framebuffer creation/destruction churn on mobile Quest 3 / Steam Frame GPUs.
+  - Added desktop 0×0 minimize guarding, automatic `VK_ERROR_OUT_OF_DATE_KHR`/`VK_SUBOPTIMAL_KHR` swapchain recovery, null-map/bounds checks on dynamic vertex/index uploads, and descriptor-set binding guard when `wall_index_count_ == 0`.
+- **Cross-Platform Toolchains, Windows Audit & Packaging (`CMakeLists.txt`, `CMakePresets.json`, `cmake/toolchains/`, `scripts/package_release.sh`)**:
+  - Audited entire `src/` tree: zero POSIX-only APIs, full `NOMINMAX`/`WIN32_LEAN_AND_MEAN`/`/utf-8` Windows support, `-Wall -Wextra` warning-clean build.
+  - Added presets & toolchains for `linux-x64`, `linux-x64-release`, `linux-x64-asan` (ASan + UBSan + LSan), `linux-arm64-steamframe` (`cmake/toolchains/linux-arm64-steamframe.cmake`), `windows-x64`, and `windows-x64-mingw` (`cmake/toolchains/windows-x64-mingw.cmake`).
+  - Added `scripts/package_release.sh` producing clean `build/dist/` packages (Linux x64 Release + Quest 3 / Steam Frame Lepton ARM64 APK, zero copyrighted disc assets).
+- **Deep Codebase Robustness & Bug-Proofing Audit (`src/**`, `tests/phase5_tests.cpp`)**:
+  - Hardened every binary parser against integer overflow, NaN/Inf, out-of-bounds reads, and OOM allocations (`font_loader.cpp`, `cinepak_player.cpp`, `audio_engine.cpp`, `b3d_loader.cpp`, `doasys.cpp`), added atomic `.tmp`→rename saves (`shell.cpp`), and NaN/Inf hardware input sanitization (`world_sim.cpp`).
+  - Added `tests/phase5_tests.cpp`: fuzzing all parsers, NaN/Inf injection, atomic save recovery, 1,800-tick combat/12-weapon/audio-mixer stress test, and rapid Overworld ↔ All 9 Boss Arenas ↔ `p1e` cycling.
+- **Verified**:
+  - `-Wall -Wextra`: **0 compiler warnings** across all native sources!
+  - **AddressSanitizer + UndefinedBehaviorSanitizer + LeakSanitizer (`linux-x64-asan`)**: ALL 5 test suites (`phase1`..`phase5`) + `--smoke-load` — **0 errors, 0 UB, 0 leaks**!
+  - `./scripts/package_release.sh`: Linux x64 Release + Android ARM64 APK (`immercenary-vr-arm64.apk`) — **BUILD SUCCESSFUL**!
 
-### Concrete Phase 5 Tasks
-1. **OpenXR Advanced VR Extensions (`src/xr/xr_context.{h,cpp}`)**:
-   - Negotiate optional `XR_FB_foveation` + `XR_FB_swapchain_update_state` + `XR_FB_foveation_vulkan` (Quest 3 / Steam Frame dynamic/fixed foveated rendering at high level for crisp 90/120 Hz performance).
-   - Negotiate optional `XR_EXT_eye_gaze_interaction` (Steam Frame eye-tracking gaze pose + optional gaze-assisted reticle/aiming & HUD focus).
-   - Add Steam Frame **Roy** controller interaction profile bindings alongside Quest 3 Touch, Valve Index Knuckles, and Khronos Simple controller profiles.
-   - Add optional OpenXR refresh-rate negotiation (`XR_FB_display_refresh_rate`, targeting 90 Hz / 120 Hz when supported).
-2. **Cross-Platform Build System & Packaging (`CMakePresets.json`, `cmake/`, `scripts/`)**:
-   - Add CMake cross-compilation toolchain & preset for **Steam Frame native SteamOS 3 Linux ARM64** (`linux-arm64`) + **Windows x64** (`windows-x64` / MinGW-w64 cross-compile verification if toolchain present, plus MSVC preset).
-   - Add clean packaging script (`scripts/package_release.sh`) producing self-contained dist bundles (without copyrighted disc assets).
-3. **Performance & Robustness Hardening**:
-   - Frustum/cell culling optimization in `VkWorldRenderer`, memory/bounds/null safety audit across all loaders, VFS, audio mixer, Cinepak decoder, and gameplay state transitions, plus `tests/phase5_tests.cpp` stress & edge-case fuzzing suite!
+---
+
+## 4. Current Status & Optional Next Steps
+
+All 5 planned phases of the native C++20 decompilation & 6DoF VR port are **COMPLETE and verified under ASan/UBSan + Android ARM64**.
+- **Git push note**: Local commits are on branch `vr-decomp`; `origin` currently points to upstream `vs-sr-dev/pc-immercenary` (HTTP 403 for `ramboCoder965`). Point `origin` (or add a fork remote) to push `vr-decomp` to GitHub.
+- **On-headset testing (when ready)**: Use `scripts/deploy_quest3.sh` (or `adb install -r build/dist/android-quest3-steamframe/immercenary-vr-arm64.apk`) and push your retail disc image to `/sdcard/Android/data/org.immercenary.vr/files/immercenary.bin`.
+- **Steam Frame native Linux ARM64 & Windows x64 binaries**: Presets and toolchain files are ready in `CMakePresets.json` & `cmake/toolchains/` for any host with `aarch64-linux-gnu-g++` / SteamOS ARM64 sysroot or MSVC / MinGW-w64 installed.
 
 ---
 
 ## 5. Quick Build Commands
 
 ```sh
-# Linux x64 build + all unit tests + smoke test
+# Linux x64 build + all 5 unit/fuzz/stress test suites + smoke test
 cmake --preset linux-x64 && cmake --build --preset linux-x64
 ./build/linux-x64/immercenary_tests
 ./build/linux-x64/immercenary_phase2_tests
 ./build/linux-x64/immercenary_phase3_tests
+./build/linux-x64/immercenary_phase4_tests
+./build/linux-x64/immercenary_phase5_tests
 ./build/linux-x64/immercenary --smoke-load
+
+# Full AddressSanitizer + UBSan + LeakSanitizer verification
+cmake --preset linux-x64-asan && cmake --build --preset linux-x64-asan
+UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 ASAN_OPTIONS=detect_leaks=1 ./build/linux-x64-asan/immercenary_phase5_tests
+
+# Package clean Linux x64 Release + Quest 3 / Steam Frame Lepton ARM64 APK
+./scripts/package_release.sh
 
 # Recompile GLSL shaders if edited
 python3 scripts/compile_shaders.py
-
-# Quest 3 / Steam Frame Lepton Android ARM64 APK
-JAVA_HOME=$HOME/Android/jdk-17 ANDROID_HOME=$HOME/Android/Sdk \
-  platforms/android/gradlew -p platforms/android assembleDebug --no-daemon
 
 # Re-run Ghidra 12.2 3DO decompiler (if needed)
 ./scripts/decompile_3do.sh [launchme|p|p1e|CinepakSubroutine|SpeechSubroutine]

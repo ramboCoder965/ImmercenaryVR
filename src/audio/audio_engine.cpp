@@ -115,13 +115,14 @@ bool AudioEngine::decode_aiff_memory(const std::vector<uint8_t>& data, AudioClip
         const uint8_t* hdr = data.data() + off;
         uint32_t sz = rd_be32(hdr + 4);
         size_t payload_off = off + 8;
-        if (payload_off + sz > data.size()) sz = static_cast<uint32_t>(data.size() - payload_off);
+        if (sz > data.size() - payload_off) sz = static_cast<uint32_t>(data.size() - payload_off);
 
         if (std::memcmp(hdr, "COMM", 4) == 0 && sz >= 18) {
             channels = static_cast<int>(rd_be16(data.data() + payload_off));
             num_frames = rd_be32(data.data() + payload_off + 2);
             bits = static_cast<int>(rd_be16(data.data() + payload_off + 6));
             double sr = decode_ieee_extended80(data.data() + payload_off + 8);
+            if (!std::isfinite(sr) || sr < 4000.0 || sr > 96000.0) sr = 22050.0;
             src_rate = std::clamp(static_cast<int>(std::llround(sr)), 4000, 96000);
             if (is_aifc && sz >= 22) {
                 std::memcpy(comp, data.data() + payload_off + 18, 4);
@@ -129,13 +130,15 @@ bool AudioEngine::decode_aiff_memory(const std::vector<uint8_t>& data, AudioClip
             }
         } else if (std::memcmp(hdr, "SSND", 4) == 0 && sz >= 8) {
             uint32_t data_offset = rd_be32(data.data() + payload_off);
-            if (8 + data_offset <= sz) {
+            if (data_offset <= sz - 8) {
                 ssnd_data = data.data() + payload_off + 8 + data_offset;
                 ssnd_bytes = sz - 8 - data_offset;
             }
         }
 
-        off = payload_off + sz + (sz & 1u);
+        size_t step = static_cast<size_t>(sz) + (sz & 1u);
+        if (step > data.size() - payload_off) break;
+        off = payload_off + step;
     }
 
     if (!ssnd_data || ssnd_bytes == 0 || channels < 1 || channels > 2) return false;

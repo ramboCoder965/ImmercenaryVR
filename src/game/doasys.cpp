@@ -106,11 +106,13 @@ std::string DoasysEngine::boss_film_vfs_path(int char_id) {
 
 bool DoasysEngine::parse_speech_subroutine(const std::vector<uint8_t>& bin) {
     if (bin.size() < 0x9998 + 64) return false;
-    uint32_t ro = rd_be32(bin.data() + 0x14);
-    uint32_t rw = rd_be32(bin.data() + 0x18);
-    uint32_t ro_end = 0x80 + ro;
-    uint32_t rw_end = ro_end + rw;
-    if (rw_end > bin.size()) return false;
+    uint64_t ro = rd_be32(bin.data() + 0x14);
+    uint64_t rw = rd_be32(bin.data() + 0x18);
+    uint64_t ro_end64 = 0x80ull + ro;
+    uint64_t rw_end64 = ro_end64 + rw;
+    if (rw_end64 > bin.size() || ro_end64 > bin.size()) return false;
+    uint32_t ro_end = static_cast<uint32_t>(ro_end64);
+    uint32_t rw_end = static_cast<uint32_t>(rw_end64);
 
     auto read_cstr = [&](uint32_t addr) -> std::string {
         if (addr >= bin.size()) return {};
@@ -179,7 +181,7 @@ bool DoasysEngine::load_marks_file(const OperaVfs& vfs, int speaker_idx) {
     while (off + 8 <= d.size()) {
         if (std::memcmp(d.data() + off, "MARK", 4) != 0) break;
         uint32_t size = rd_be32(d.data() + off + 4);
-        if (off + 8 + size > d.size() || size < 4) break;
+        if (size < 4 || static_cast<uint64_t>(size) > d.size() - off - 8) break;
 
         uint32_t n = rd_be32(d.data() + off + 8);
         size_t p = off + 12;
@@ -188,7 +190,7 @@ bool DoasysEngine::load_marks_file(const OperaVfs& vfs, int speaker_idx) {
         for (uint32_t i = 0; i < n && p + 8 <= chunk_end; ++i) {
             uint32_t rs = rd_be32(d.data() + p);
             uint32_t t = rd_be32(d.data() + p + 4);
-            if (rs < 8 || p + rs > chunk_end) break;
+            if (rs < 8 || static_cast<uint64_t>(rs) > chunk_end - p) break;
             size_t wlen = 0;
             while (8 + wlen < rs && d[p + 8 + wlen] != 0) ++wlen;
             std::string word(reinterpret_cast<const char*>(d.data() + p + 8), wlen);

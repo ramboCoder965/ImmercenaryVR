@@ -29,6 +29,9 @@ glm::mat4 xr_fov_to_vulkan_proj(const XrFovf& fov, float near_z, float far_z) {
     float tan_d = std::tan(fov.angleDown);
     float tan_w = tan_r - tan_l;
     float tan_h = tan_u - tan_d;
+    if (std::abs(tan_w) < 1e-5f) tan_w = 1.0f;
+    if (std::abs(tan_h) < 1e-5f) tan_h = 1.0f;
+    if (far_z <= near_z + 1e-4f) far_z = near_z + 100.0f;
 
     glm::mat4 m(0.0f);
     m[0][0] = 2.0f / tan_w;
@@ -66,12 +69,17 @@ bool XrContext::init_loader(JavaVM* vm, jobject activity) {
 bool XrContext::init(VkContext& vk_ctx) {
     if (!create_instance()) return false;
     if (!create_vulkan_and_session(vk_ctx)) return false;
+    configure_display_refresh_rate();
     if (!create_swapchains(vk_ctx)) return false;
+    apply_foveation_to_swapchains();
     if (!create_actions()) {
         IM_LOGW("OpenXR actions failed to initialize; continuing with HMD tracking only");
     }
-    IM_LOGI("OpenXR initialized cleanly on system '%s' (%zu views)",
-            system_props_.systemName, swapchains_.size());
+    IM_LOGI("OpenXR initialized cleanly on system '%s' (%zu views, foveation=%s, eye_gaze=%s, hz=%.0f)",
+            system_props_.systemName, swapchains_.size(),
+            has_foveation() ? "ON" : "off",
+            has_eye_gaze() ? "ON" : "off",
+            refresh_rate_hz_);
     return true;
 }
 
@@ -100,6 +108,38 @@ bool XrContext::create_instance() {
         return false;
     }
     enabled_exts.push_back(XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME);
+
+    // Optional Quest 3 & Valve Steam Frame extensions
+#if defined(XR_FB_foveation) && defined(XR_FB_foveation_configuration) && defined(XR_FB_swapchain_update_state)
+    if (has_ext(XR_FB_FOVEATION_EXTENSION_NAME) &&
+        has_ext(XR_FB_FOVEATION_CONFIGURATION_EXTENSION_NAME) &&
+        has_ext(XR_FB_SWAPCHAIN_UPDATE_STATE_EXTENSION_NAME)) {
+        enabled_exts.push_back(XR_FB_FOVEATION_EXTENSION_NAME);
+        enabled_exts.push_back(XR_FB_FOVEATION_CONFIGURATION_EXTENSION_NAME);
+        enabled_exts.push_back(XR_FB_SWAPCHAIN_UPDATE_STATE_EXTENSION_NAME);
+        ext_foveation_ = true;
+#ifdef XR_FB_foveation_vulkan
+        if (has_ext(XR_FB_FOVEATION_VULKAN_EXTENSION_NAME)) {
+            enabled_exts.push_back(XR_FB_FOVEATION_VULKAN_EXTENSION_NAME);
+            ext_foveation_vk_ = true;
+        }
+#endif
+    }
+#endif
+
+#ifdef XR_EXT_eye_gaze_interaction
+    if (has_ext(XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME)) {
+        enabled_exts.push_back(XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME);
+        ext_eye_gaze_ = true;
+    }
+#endif
+
+#ifdef XR_FB_display_refresh_rate
+    if (has_ext(XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME)) {
+        enabled_exts.push_back(XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME);
+        ext_refresh_rate_ = true;
+    }
+#endif
 
 #ifdef __ANDROID__
     XrInstanceCreateInfoAndroidKHR android_ici{XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR};
@@ -132,8 +172,95 @@ bool XrContext::create_instance() {
     if (!xr_ok(xrGetSystem(instance_, &sgi, &system_id_), "xrGetSystem")) return false;
 
     system_props_ = {XR_TYPE_SYSTEM_PROPERTIES};
+#ifdef XR_EXT_eye_gaze_interaction
+    XrSystemEyeGazeInteractionPropertiesEXT gaze_props{XR_TYPE_SYSTEM_EYE_GAZE_INTERACTION_PROPERTIES_EXT};
+    if (ext_eye_gaze_) {
+        system_props_.next = &gaze_props;
+    }
+#endif
     xrGetSystemProperties(instance_, system_id_, &system_props_);
+#ifdef XR_EXT_eye_gaze_interaction
+    if (ext_eye_gaze_) {
+        eye_gaze_supported_ = (gaze_props.supportsEyeGazeInteraction == XR_TRUE);
+    }
+#endif
     return true;
+}
+
+void XrContext::configure_display_refresh_rate() {
+#ifdef XR_FB_display_refresh_rate
+    if (!ext_refresh_rate_ || session_ == XR_NULL_HANDLE) return;
+    PFN_xrEnumerateDisplayRefreshRatesFB pfn_enum = nullptr;
+    PFN_xrRequestDisplayRefreshRateFB pfn_req = nullptr;
+    xrGetInstanceProcAddr(instance_, "xrEnumerateDisplayRefreshRatesFB",
+                          reinterpret_cast<PFN_xrVoidFunction*>(&pfn_enum));
+    xrGetInstanceProcAddr(instance_, "xrRequestDisplayRefreshRateFB",
+                          reinterpret_cast<PFN_xrVoidFunction*>(&pfn_req));
+    if (!pfn_enum || !pfn_req) return;
+
+    uint32_t count = 0;
+    if (!XR_SUCCEEDED(pfn_enum(session_, 0, &count, nullptr)) || count == 0) return;
+    std::vector<float> rates(count, 0.0f);
+    if (!XR_SUCCEEDED(pfn_enum(session_, count, &count, rates.data()))) return;
+
+    // Prefer 90 Hz (sweet spot for Quest 3 & Steam Frame battery/clarity), else highest supported >= 72 Hz
+    float best = rates[0];
+    for (float r : rates) {
+        if (std::abs(r - 90.0f) < 1.0f) {
+            best = r;
+            break;
+        }
+        if (r > best && r <= 120.5f) best = r;
+    }
+    if (XR_SUCCEEDED(pfn_req(session_, best))) {
+        refresh_rate_hz_ = best;
+        IM_LOGI("OpenXR: requested display refresh rate %.1f Hz", best);
+    }
+#endif
+}
+
+void XrContext::apply_foveation_to_swapchains() {
+#if defined(XR_FB_foveation) && defined(XR_FB_foveation_configuration) && defined(XR_FB_swapchain_update_state)
+    if (!ext_foveation_ || session_ == XR_NULL_HANDLE || swapchains_.empty()) return;
+    PFN_xrCreateFoveationProfileFB pfn_create = nullptr;
+    PFN_xrDestroyFoveationProfileFB pfn_destroy = nullptr;
+    PFN_xrUpdateSwapchainFB pfn_update = nullptr;
+    xrGetInstanceProcAddr(instance_, "xrCreateFoveationProfileFB",
+                          reinterpret_cast<PFN_xrVoidFunction*>(&pfn_create));
+    xrGetInstanceProcAddr(instance_, "xrDestroyFoveationProfileFB",
+                          reinterpret_cast<PFN_xrVoidFunction*>(&pfn_destroy));
+    xrGetInstanceProcAddr(instance_, "xrUpdateSwapchainFB",
+                          reinterpret_cast<PFN_xrVoidFunction*>(&pfn_update));
+    if (!pfn_create || !pfn_destroy || !pfn_update) return;
+
+    XrFoveationLevelProfileCreateInfoFB level_ci{XR_TYPE_FOVEATION_LEVEL_PROFILE_CREATE_INFO_FB};
+    level_ci.level = XR_FOVEATION_LEVEL_MEDIUM_FB;
+    level_ci.verticalOffset = 0.0f;
+    level_ci.dynamic = XR_FOVEATION_DYNAMIC_LEVEL_ENABLED_FB;
+
+    XrFoveationProfileCreateInfoFB prof_ci{XR_TYPE_FOVEATION_PROFILE_CREATE_INFO_FB};
+    prof_ci.next = &level_ci;
+
+    XrFoveationProfileFB profile = XR_NULL_HANDLE;
+    if (!XR_SUCCEEDED(pfn_create(session_, &prof_ci, &profile)) || profile == XR_NULL_HANDLE) {
+        IM_LOGW("OpenXR: xrCreateFoveationProfileFB unavailable on this runtime");
+        return;
+    }
+
+    XrSwapchainStateFoveationFB fov_state{XR_TYPE_SWAPCHAIN_STATE_FOVEATION_FB};
+    fov_state.profile = profile;
+
+    bool all_ok = true;
+    for (auto& sc : swapchains_) {
+        XrResult ur = pfn_update(sc.handle, reinterpret_cast<const XrSwapchainStateBaseHeaderFB*>(&fov_state));
+        if (!XR_SUCCEEDED(ur)) all_ok = false;
+    }
+    pfn_destroy(profile);
+    foveation_applied_ = all_ok;
+    if (all_ok) {
+        IM_LOGI("OpenXR: applied XR_FB_foveation (MEDIUM + DYNAMIC) to %zu eye swapchains", swapchains_.size());
+    }
+#endif
 }
 
 bool XrContext::create_vulkan_and_session(VkContext& vk_ctx) {
@@ -294,6 +421,13 @@ bool XrContext::create_swapchains(VkContext& vk_ctx) {
         sc.height = config_views_[i].recommendedImageRectHeight;
 
         XrSwapchainCreateInfo scci{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+#ifdef XR_FB_foveation
+        XrSwapchainCreateInfoFoveationFB fov_scci{XR_TYPE_SWAPCHAIN_CREATE_INFO_FOVEATION_FB};
+        if (ext_foveation_) {
+            fov_scci.flags = XR_SWAPCHAIN_CREATE_FOVEATION_SCALED_BIN_BIT_FB;
+            scci.next = &fov_scci;
+        }
+#endif
         scci.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
         scci.format = static_cast<int64_t>(swapchain_format_);
         scci.sampleCount = 1;
@@ -354,6 +488,9 @@ bool XrContext::create_actions() {
     if (!mk_action("pause", "Pause", XR_ACTION_TYPE_BOOLEAN_INPUT, pause_action_)) return false;
     if (!mk_action("right_aim_pose", "Right Hand Aim", XR_ACTION_TYPE_POSE_INPUT, right_aim_pose_action_)) return false;
     if (!mk_action("left_aim_pose", "Left Hand Aim", XR_ACTION_TYPE_POSE_INPUT, left_aim_pose_action_)) return false;
+    if (ext_eye_gaze_ && eye_gaze_supported_) {
+        mk_action("eye_gaze_pose", "Eye Gaze", XR_ACTION_TYPE_POSE_INPUT, eye_gaze_pose_action_);
+    }
 
     auto to_path = [&](const char* s) {
         XrPath p = XR_NULL_PATH;
@@ -365,10 +502,15 @@ bool XrContext::create_actions() {
         std::vector<XrActionSuggestedBinding> bindings;
         bindings.reserve(pairs.size());
         for (const auto& [act, path_str] : pairs) {
-            bindings.push_back({act, to_path(path_str)});
+            if (act == XR_NULL_HANDLE) continue;
+            XrPath p = to_path(path_str);
+            if (p != XR_NULL_PATH) bindings.push_back({act, p});
         }
+        if (bindings.empty()) return;
+        XrPath prof = to_path(profile);
+        if (prof == XR_NULL_PATH) return;
         XrInteractionProfileSuggestedBinding sb{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
-        sb.interactionProfile = to_path(profile);
+        sb.interactionProfile = prof;
         sb.suggestedBindings = bindings.data();
         sb.countSuggestedBindings = static_cast<uint32_t>(bindings.size());
         xrSuggestInteractionProfileBindings(instance_, &sb);
@@ -376,6 +518,20 @@ bool XrContext::create_actions() {
 
     // Meta Quest 3 (Oculus Touch) — full 6DoF hand aiming + combat + HUD actions
     suggest("/interaction_profiles/oculus/touch_controller", {
+        {move_action_,           "/user/hand/left/input/thumbstick"},
+        {turn_action_,           "/user/hand/right/input/thumbstick"},
+        {sprint_action_,         "/user/hand/left/input/squeeze/value"},
+        {fire_action_,           "/user/hand/right/input/trigger/value"},
+        {cycle_weapon_action_,   "/user/hand/right/input/a/click"},
+        {toggle_map_action_,     "/user/hand/right/input/b/click"},
+        {pause_action_,          "/user/hand/left/input/menu/click"},
+        {right_aim_pose_action_, "/user/hand/right/input/aim/pose"},
+        {left_aim_pose_action_,  "/user/hand/left/input/aim/pose"},
+    });
+
+    // Valve Steam Frame (Roy controllers) — full split-gamepad + 6DoF aim bindings
+    // (Gracefully ignored on runtimes that don't advertise the Steam Frame profile yet)
+    suggest("/interaction_profiles/valve/steam_frame_controller", {
         {move_action_,           "/user/hand/left/input/thumbstick"},
         {turn_action_,           "/user/hand/right/input/thumbstick"},
         {sprint_action_,         "/user/hand/left/input/squeeze/value"},
@@ -400,8 +556,24 @@ bool XrContext::create_actions() {
         {left_aim_pose_action_,  "/user/hand/left/input/aim/pose"},
     });
 
-    // Create 6DoF aim action spaces
+    // Khronos Simple Controller baseline fallback
+    suggest("/interaction_profiles/khr/simple_controller", {
+        {fire_action_,           "/user/hand/right/input/select/click"},
+        {pause_action_,          "/user/hand/left/input/menu/click"},
+        {right_aim_pose_action_, "/user/hand/right/input/aim/pose"},
+        {left_aim_pose_action_,  "/user/hand/left/input/aim/pose"},
+    });
+
+    // Eye Gaze Interaction (Steam Frame / eye-tracked headsets)
+    if (eye_gaze_pose_action_ != XR_NULL_HANDLE) {
+        suggest("/interaction_profiles/ext/eye_gaze_interaction", {
+            {eye_gaze_pose_action_, "/user/eyes_ext/input/gaze_ext/pose"},
+        });
+    }
+
+    // Create 6DoF aim & eye-gaze action spaces
     auto mk_space = [&](XrAction act, XrSpace& out) {
+        if (act == XR_NULL_HANDLE) return false;
         XrActionSpaceCreateInfo asci_sp{XR_TYPE_ACTION_SPACE_CREATE_INFO};
         asci_sp.action = act;
         asci_sp.poseInActionSpace.orientation.w = 1.0f;
@@ -409,6 +581,9 @@ bool XrContext::create_actions() {
     };
     mk_space(right_aim_pose_action_, right_aim_space_);
     mk_space(left_aim_pose_action_, left_aim_space_);
+    if (eye_gaze_pose_action_ != XR_NULL_HANDLE) {
+        mk_space(eye_gaze_pose_action_, eye_gaze_space_);
+    }
 
     XrSessionActionSetsAttachInfo attach{XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO};
     attach.countActionSets = 1;
@@ -440,6 +615,20 @@ void XrContext::locate_hand_poses(XrTime display_time, const glm::vec3& rig_pos,
 
     locate_one(right_aim_space_, out_hands.right_valid, out_hands.right_pos_m, out_hands.right_rot);
     locate_one(left_aim_space_, out_hands.left_valid, out_hands.left_pos_m, out_hands.left_rot);
+
+    // Optional Steam Frame eye gaze pose tracking (XR_EXT_eye_gaze_interaction)
+    eye_gaze_valid_ = false;
+    if (eye_gaze_space_ != XR_NULL_HANDLE) {
+        glm::vec3 gp(0.0f);
+        glm::quat gq(1.0f, 0.0f, 0.0f, 0.0f);
+        bool gvalid = false;
+        locate_one(eye_gaze_space_, gvalid, gp, gq);
+        if (gvalid) {
+            eye_gaze_valid_ = true;
+            eye_gaze_origin_m_ = gp;
+            eye_gaze_dir_ = gq * glm::vec3(0.0f, 0.0f, -1.0f);
+        }
+    }
 }
 
 void XrContext::poll_input(PlayerInput& out, const WorldSim* sim) {
@@ -532,12 +721,22 @@ void XrContext::poll_input(PlayerInput& out, const WorldSim* sim) {
     out.toggle_pause = (pause_now && !prev_pause_);
     prev_pause_ = pause_now;
 
-    // Feed 6DoF right-hand aim ray directly into FireShot!
+    // Feed 6DoF right-hand aim ray (or eye-gaze fallback on Steam Frame if controller aim unavailable) into FireShot!
     if (last_hands_.right_valid) {
         glm::vec3 fwd_vk = last_hands_.right_rot * glm::vec3(0.0f, 0.0f, -1.0f);
         glm::vec3 muzzle_vk = last_hands_.right_pos_m + fwd_vk * 0.14f;
         glm::vec3 orig_w = VkWorldRenderer::vk_to_world(muzzle_vk);
         glm::vec3 dir_w = VkWorldRenderer::vk_dir_to_world(fwd_vk);
+        out.use_aim_ray = true;
+        out.aim_origin_wx = orig_w.x;
+        out.aim_origin_wy = orig_w.y;
+        out.aim_origin_wz = orig_w.z;
+        out.aim_dir_wx = dir_w.x;
+        out.aim_dir_wy = dir_w.y;
+        out.aim_dir_wz = dir_w.z;
+    } else if (eye_gaze_valid_) {
+        glm::vec3 orig_w = VkWorldRenderer::vk_to_world(eye_gaze_origin_m_);
+        glm::vec3 dir_w = VkWorldRenderer::vk_dir_to_world(eye_gaze_dir_);
         out.use_aim_ray = true;
         out.aim_origin_wx = orig_w.x;
         out.aim_origin_wy = orig_w.y;
@@ -744,6 +943,10 @@ void XrContext::shutdown(VkContext& vk_ctx) {
     if (left_aim_space_ != XR_NULL_HANDLE) {
         xrDestroySpace(left_aim_space_);
         left_aim_space_ = XR_NULL_HANDLE;
+    }
+    if (eye_gaze_space_ != XR_NULL_HANDLE) {
+        xrDestroySpace(eye_gaze_space_);
+        eye_gaze_space_ = XR_NULL_HANDLE;
     }
     if (action_set_ != XR_NULL_HANDLE) {
         xrDestroyActionSet(action_set_);

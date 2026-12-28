@@ -113,6 +113,8 @@ DecodedGlyph ImmerFont::decode_glyph(const uint8_t* data, size_t data_len, size_
 
 bool ImmerFont::load_from_memory(const std::vector<uint8_t>& d) {
     loaded_ = false;
+    table_.clear();
+    glyphs_.clear();
     if (d.size() < 0x54 || std::memcmp(d.data(), "FONT", 4) != 0) return false;
 
     height_ = static_cast<int>(rd_be32(d.data() + 0x10));
@@ -128,9 +130,13 @@ bool ImmerFont::load_from_memory(const std::vector<uint8_t>& d) {
     data_len_ = rd_be32(d.data() + 0x40);
     fixed_advance_ = static_cast<int>(rd_be32(d.data() + 0x44));
 
-    if (bpp != 3 || last_char_ < first_char_) return false;
-    uint32_t count = last_char_ - first_char_ + 1;
-    if (tbl_len != count * 4 || tbl_off + tbl_len > d.size() || dat_off + data_len_ > d.size()) {
+    if (bpp != 3 || height_ <= 0 || height_ > 256 || last_char_ < first_char_) return false;
+    uint64_t count64 = static_cast<uint64_t>(last_char_) - static_cast<uint64_t>(first_char_) + 1ull;
+    if (count64 == 0 || count64 > 65536ull) return false;
+    uint32_t count = static_cast<uint32_t>(count64);
+    if (static_cast<uint64_t>(tbl_len) != count64 * 4ull ||
+        static_cast<uint64_t>(tbl_off) + static_cast<uint64_t>(tbl_len) > d.size() ||
+        static_cast<uint64_t>(dat_off) + static_cast<uint64_t>(data_len_) > d.size()) {
         return false;
     }
 

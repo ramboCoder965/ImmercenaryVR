@@ -88,8 +88,13 @@ bool WorldB3D::load(const OperaVfs& vfs, const std::string& path) {
     uint32_t size_b = rd_u32(d.data() + 36);
     uint32_t size_c = rd_u32(d.data() + 40);
 
+    if (count_a > 65536u || count_b > 65536u) {
+        IM_LOGE("WorldB3D: %s implausible template counts (%u, %u)", path.c_str(), count_a, count_b);
+        return false;
+    }
     uint64_t hdr_bytes = (11ull + count_a + count_b + 257ull) * 4ull;
-    if (hdr_bytes + size_a + size_b + size_c != d.size()) {
+    uint64_t total_payload = static_cast<uint64_t>(size_a) + static_cast<uint64_t>(size_b) + static_cast<uint64_t>(size_c);
+    if (hdr_bytes + total_payload != d.size()) {
         IM_LOGE("WorldB3D: %s header/size mismatch (hdr=%llu payload=%u file=%zu)",
                 path.c_str(), static_cast<unsigned long long>(hdr_bytes),
                 size_a + size_b + size_c, d.size());
@@ -113,11 +118,15 @@ bool WorldB3D::load(const OperaVfs& vfs, const std::string& path) {
     std::vector<TemplateA> templates_a(count_a);
     for (uint32_t i = 0; i < count_a; ++i) {
         uint32_t off = table_a[i];
-        if (off + 6 > size_a) continue;
+        if (off + 6u > size_a) continue;
         const uint8_t* p = sec_a + off;
         TemplateA& t = templates_a[i];
-        t.nx = p[1];
-        t.ny = p[2];
+        uint8_t nx = p[1];
+        uint8_t ny = p[2];
+        size_t need = 6u + (static_cast<size_t>(nx) + 1u) * 2u + (static_cast<size_t>(ny) + 1u) * 2u;
+        if (off + need > size_a) continue;
+        t.nx = nx;
+        t.ny = ny;
         t.height = rd_u16(p + 4);
         t.xs.resize(t.nx + 1);
         t.ys.resize(t.ny + 1);
@@ -130,12 +139,17 @@ bool WorldB3D::load(const OperaVfs& vfs, const std::string& path) {
     std::vector<TemplateB> templates_b(count_b);
     for (uint32_t i = 0; i < count_b; ++i) {
         uint32_t off = table_b[i];
-        if (off + 5 > size_b) continue;
+        if (off + 5u > size_b) continue;
         const uint8_t* p = sec_b + off;
         TemplateB& t = templates_b[i];
-        t.nv = p[1];
-        t.ne = p[2];
-        t.nf = p[3];
+        uint8_t nv = p[1];
+        uint8_t ne = p[2];
+        uint8_t nf = p[3];
+        size_t need = 5u + static_cast<size_t>(nv) * 4u + static_cast<size_t>(ne) * 4u + static_cast<size_t>(nf) * 5u;
+        if (off + need > size_b) continue;
+        t.nv = nv;
+        t.ne = ne;
+        t.nf = nf;
         size_t o = 5;
         t.verts2d.resize(t.nv);
         for (int k = 0; k < t.nv; ++k, o += 4) t.verts2d[k] = {rd_i16(p + o), rd_i16(p + o + 2)};
@@ -190,7 +204,7 @@ bool WorldB3D::load(const OperaVfs& vfs, const std::string& path) {
     struct Range { uint16_t cell; uint32_t a, b; };
     std::vector<Range> ranges;
     for (int i = 0; i < 256; ++i) {
-        if (grid[i] >= 0 && grid[i + 1] > grid[i]) {
+        if (grid[i] >= 0 && grid[i + 1] > grid[i] && static_cast<uint32_t>(grid[i + 1]) <= size_c) {
             ranges.push_back({static_cast<uint16_t>(i),
                               static_cast<uint32_t>(grid[i]),
                               static_cast<uint32_t>(grid[i + 1])});
@@ -443,9 +457,10 @@ bool WorldB3D::load_encounter_b3d2(const OperaVfs& vfs, const std::string& path,
 
     uint32_t c0 = 0, c1 = 0, c2 = 0, c3 = 0;
     if (is_medusa) {
-        if (!rd_next_u32(c0)) return false;
+        if (!rd_next_u32(c0) || c0 > 65536u) return false;
     } else {
         if (!rd_next_u32(c0) || !rd_next_u32(c1) || !rd_next_u32(c2) || !rd_next_u32(c3)) return false;
+        if (c0 > 65536u || c1 > 65536u) return false;
     }
 
     // Read c0 walls with optional 'NEWO' (0x4e45574f) object group markers
@@ -464,7 +479,7 @@ bool WorldB3D::load_encounter_b3d2(const OperaVfs& vfs, const std::string& path,
 
     if (is_medusa) {
         uint32_t n_groups = 0, n_walls = 0;
-        if (rd_next_u32(n_groups) && rd_next_u32(n_walls)) {
+        if (rd_next_u32(n_groups) && rd_next_u32(n_walls) && n_groups <= 256u && n_walls <= 65536u) {
             for (uint32_t g = 0; g < n_groups; ++g) {
                 for (uint32_t w = 0; w < n_walls; ++w) {
                     int32_t a = 0, b = 0, c = 0, t = 0;

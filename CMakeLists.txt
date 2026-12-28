@@ -9,6 +9,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(IM_ENABLE_VR "Build with OpenXR VR support" ON)
 option(IM_USE_FETCHCONTENT "Fetch missing dependencies (OpenXR, GLM, SDL3) automatically" ON)
+option(IM_ENABLE_SANITIZERS "Enable AddressSanitizer + UndefinedBehaviorSanitizer" OFF)
+option(IM_STRICT_WARNINGS "Enable compiler warnings (-Wall -Wextra / /W4)" ON)
 
 include(FetchContent)
 
@@ -111,6 +113,27 @@ target_link_libraries(immercenary_core PUBLIC
     tdk_media
     Vulkan::Vulkan
 )
+if(WIN32)
+    target_compile_definitions(immercenary_core PUBLIC
+        NOMINMAX
+        WIN32_LEAN_AND_MEAN
+        _CRT_SECURE_NO_WARNINGS
+    )
+    if(MSVC)
+        target_compile_options(immercenary_core PUBLIC /utf-8)
+    endif()
+endif()
+if(IM_STRICT_WARNINGS)
+    if(MSVC)
+        target_compile_options(immercenary_core PRIVATE /W4 /wd4100 /wd4244 /wd4267)
+    else()
+        target_compile_options(immercenary_core PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
+    endif()
+endif()
+if(IM_ENABLE_SANITIZERS AND NOT MSVC AND NOT ANDROID)
+    target_compile_options(immercenary_core PUBLIC -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(immercenary_core PUBLIC -fsanitize=address,undefined)
+endif()
 if(TARGET glm::glm)
     target_link_libraries(immercenary_core PUBLIC glm::glm)
 endif()
@@ -208,6 +231,13 @@ else()
         tests/phase4_tests.cpp
     )
     target_link_libraries(immercenary_phase4_tests PRIVATE
+        immercenary_core
+    )
+
+    add_executable(immercenary_phase5_tests
+        tests/phase5_tests.cpp
+    )
+    target_link_libraries(immercenary_phase5_tests PRIVATE
         immercenary_core
     )
 endif()

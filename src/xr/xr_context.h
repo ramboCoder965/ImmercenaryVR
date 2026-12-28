@@ -78,6 +78,14 @@ public:
     bool should_exit() const { return exit_requested_; }
     const char* system_name() const { return system_props_.systemName; }
 
+    // Phase 5 Steam Frame / Quest 3 advanced OpenXR capability status
+    bool has_foveation() const { return ext_foveation_ && foveation_applied_; }
+    bool has_eye_gaze() const { return ext_eye_gaze_ && eye_gaze_supported_; }
+    bool is_eye_gaze_valid() const { return eye_gaze_valid_; }
+    glm::vec3 eye_gaze_origin_m() const { return eye_gaze_origin_m_; }
+    glm::vec3 eye_gaze_dir() const { return eye_gaze_dir_; }
+    float refresh_rate_hz() const { return refresh_rate_hz_; }
+
     void shutdown(VkContext& vk_ctx);
 
 private:
@@ -85,6 +93,8 @@ private:
     bool create_vulkan_and_session(VkContext& vk_ctx);
     bool create_swapchains(VkContext& vk_ctx);
     bool create_actions();
+    void configure_display_refresh_rate();
+    void apply_foveation_to_swapchains();
     void locate_hand_poses(XrTime display_time, const glm::vec3& rig_pos, const glm::quat& rig_rot,
                            VrHandVisual& out_hands);
 
@@ -112,8 +122,23 @@ private:
     XrAction pause_action_ = XR_NULL_HANDLE;
     XrAction right_aim_pose_action_ = XR_NULL_HANDLE;
     XrAction left_aim_pose_action_ = XR_NULL_HANDLE;
+    XrAction eye_gaze_pose_action_ = XR_NULL_HANDLE;
     XrSpace right_aim_space_ = XR_NULL_HANDLE;
     XrSpace left_aim_space_ = XR_NULL_HANDLE;
+    XrSpace eye_gaze_space_ = XR_NULL_HANDLE;
+
+    // Optional OpenXR extension flags (Quest 3 + Valve Steam Frame)
+    bool ext_foveation_ = false;
+    bool ext_foveation_vk_ = false;
+    bool ext_eye_gaze_ = false;
+    bool ext_refresh_rate_ = false;
+    bool eye_gaze_supported_ = false;
+    bool foveation_applied_ = false;
+    float refresh_rate_hz_ = 0.0f;
+
+    bool eye_gaze_valid_ = false;
+    glm::vec3 eye_gaze_origin_m_{0.0f};
+    glm::vec3 eye_gaze_dir_{0.0f, 0.0f, -1.0f};
 
     bool snap_turn_latched_ = false;
     bool menu_vert_latched_ = false;

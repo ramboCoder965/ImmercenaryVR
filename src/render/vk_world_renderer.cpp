@@ -860,7 +860,7 @@ void VkWorldRenderer::build_fx_geometry(const WorldSim& sim, float alpha, const 
     }
 
     fx_index_count_ = static_cast<uint32_t>(fx_inds_cpu_.size());
-    if (fx_index_count_ > 0) {
+    if (fx_index_count_ > 0 && fx_vb_.mapped && fx_ib_.mapped) {
         std::memcpy(fx_vb_.mapped, fx_verts_cpu_.data(), fx_verts_cpu_.size() * sizeof(FxVertex));
         std::memcpy(fx_ib_.mapped, fx_inds_cpu_.data(), fx_inds_cpu_.size() * sizeof(uint32_t));
     }
@@ -917,7 +917,8 @@ void VkWorldRenderer::prepare_frame(const WorldB3D& world,
         }
     }
     floor_index_count_ = static_cast<uint32_t>(floor_inds_cpu_.size());
-    if (floor_index_count_ > 0) {
+    if (floor_index_count_ > 0 && floor_vb_.mapped && floor_ib_.mapped &&
+        floor_verts_cpu_.size() <= kMaxFloorQuads * 4 && floor_inds_cpu_.size() <= kMaxFloorQuads * 6) {
         std::memcpy(floor_vb_.mapped, floor_verts_cpu_.data(), floor_verts_cpu_.size() * sizeof(WorldVertex));
         std::memcpy(floor_ib_.mapped, floor_inds_cpu_.data(), floor_inds_cpu_.size() * sizeof(uint32_t));
     }
@@ -1025,7 +1026,8 @@ void VkWorldRenderer::prepare_frame(const WorldB3D& world,
     }
 
     sprite_index_count_ = static_cast<uint32_t>(sprite_inds_cpu_.size());
-    if (sprite_index_count_ > 0) {
+    if (sprite_index_count_ > 0 && sprite_vb_.mapped && sprite_ib_.mapped &&
+        sprite_verts_cpu_.size() <= kMaxSpriteQuads * 4 && sprite_inds_cpu_.size() <= kMaxSpriteQuads * 6) {
         std::memcpy(sprite_vb_.mapped, sprite_verts_cpu_.data(), sprite_verts_cpu_.size() * sizeof(WorldVertex));
         std::memcpy(sprite_ib_.mapped, sprite_inds_cpu_.data(), sprite_inds_cpu_.size() * sizeof(uint32_t));
     }
@@ -1064,7 +1066,7 @@ void VkWorldRenderer::record_draw(VkCommandBuffer cb,
     VkDeviceSize zero_off = 0;
 
     // Pass 1: Static City Walls
-    if (wall_index_count_ > 0) {
+    if (wall_index_count_ > 0 && wall_vb_.buffer != VK_NULL_HANDLE && wall_ib_.buffer != VK_NULL_HANDLE) {
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_,
                                 0, 1, &wall_floor_tex_.desc_set, 0, nullptr);
         vkCmdPushConstants(cb, pipeline_layout_,
@@ -1076,7 +1078,14 @@ void VkWorldRenderer::record_draw(VkCommandBuffer cb,
     }
 
     // Pass 2: Dynamic Floor Patch + Animated Lake
-    if (floor_index_count_ > 0) {
+    if (floor_index_count_ > 0 && floor_vb_.buffer != VK_NULL_HANDLE && floor_ib_.buffer != VK_NULL_HANDLE) {
+        if (wall_index_count_ == 0) {
+            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_,
+                                    0, 1, &wall_floor_tex_.desc_set, 0, nullptr);
+            vkCmdPushConstants(cb, pipeline_layout_,
+                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                               0, sizeof(pc), &pc);
+        }
         vkCmdBindVertexBuffers(cb, 0, 1, &floor_vb_.buffer, &zero_off);
         vkCmdBindIndexBuffer(cb, floor_ib_.buffer, 0, VK_INDEX_TYPE_UINT32);
         vkCmdDrawIndexed(cb, floor_index_count_, 1, 0, 0, 0);

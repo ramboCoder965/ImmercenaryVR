@@ -95,9 +95,13 @@ void CinepakPlayer::parse_headers_and_seek(int64_t seek_marker_time) {
     while (tdk_stream_next(&probe, &c) && scanned < 256) {
         ++scanned;
         if (c.tag == kTagFILM && c.sub == kTagFHDR && c.size >= 0x24) {
-            height_ = static_cast<int>(rd_be32(c.data + 0x1c));
-            width_ = static_cast<int>(rd_be32(c.data + 0x20));
-            got_fhdr = true;
+            uint32_t raw_h = rd_be32(c.data + 0x1c);
+            uint32_t raw_w = rd_be32(c.data + 0x20);
+            if (raw_w > 0 && raw_h > 0 && raw_w <= 2048 && raw_h <= 2048) {
+                height_ = static_cast<int>(raw_h);
+                width_ = static_cast<int>(raw_w);
+                got_fhdr = true;
+            }
         } else if (c.tag == kTagSNDS && c.sub == kTagSHDR && c.size >= 0x38) {
             audio_rate_ = static_cast<int>(rd_be32(c.data + 0x2c));
             audio_channels_ = static_cast<int>(rd_be32(c.data + 0x30));
@@ -127,9 +131,9 @@ void CinepakPlayer::parse_headers_and_seek(int64_t seek_marker_time) {
         }
     }
 
-    if (width_ > 0 && height_ > 0) {
+    if (width_ > 0 && height_ > 0 && width_ <= 2048 && height_ <= 2048) {
         codec_ = tdk_cinepak_new(width_, height_, use_dither_ ? &kImmercenaryDither : nullptr);
-        rgba_.assign(static_cast<size_t>(width_ * height_ * 4), 255);
+        rgba_.assign(static_cast<size_t>(width_) * static_cast<size_t>(height_) * 4u, 255);
     }
 }
 
@@ -161,24 +165,28 @@ bool CinepakPlayer::step_frame(AudioEngine* audio) {
             return false;
         }
         if (c.tag == kTagFILM && c.sub == kTagFHDR && c.size >= 0x24) {
-            int nh = static_cast<int>(rd_be32(c.data + 0x1c));
-            int nw = static_cast<int>(rd_be32(c.data + 0x20));
-            if (nw > 0 && nh > 0 && (nw != width_ || nh != height_ || !codec_)) {
-                if (codec_) tdk_cinepak_free(codec_);
-                width_ = nw;
-                height_ = nh;
-                codec_ = tdk_cinepak_new(width_, height_, use_dither_ ? &kImmercenaryDither : nullptr);
-                rgba_.assign(static_cast<size_t>(width_ * height_ * 4), 255);
+            uint32_t raw_h = rd_be32(c.data + 0x1c);
+            uint32_t raw_w = rd_be32(c.data + 0x20);
+            if (raw_w > 0 && raw_h > 0 && raw_w <= 2048 && raw_h <= 2048) {
+                int nw = static_cast<int>(raw_w);
+                int nh = static_cast<int>(raw_h);
+                if (nw != width_ || nh != height_ || !codec_) {
+                    if (codec_) tdk_cinepak_free(codec_);
+                    width_ = nw;
+                    height_ = nh;
+                    codec_ = tdk_cinepak_new(width_, height_, use_dither_ ? &kImmercenaryDither : nullptr);
+                    rgba_.assign(static_cast<size_t>(width_) * static_cast<size_t>(height_) * 4u, 255);
+                }
             }
         } else if (c.tag == kTagSNDS && c.sub == kTagSHDR && c.size >= 0x38) {
             audio_rate_ = static_cast<int>(rd_be32(c.data + 0x2c));
             audio_channels_ = static_cast<int>(rd_be32(c.data + 0x30));
-            if (audio_rate_ <= 0) audio_rate_ = 22050;
+            if (audio_rate_ < 4000 || audio_rate_ > 96000) audio_rate_ = 22050;
             if (audio_channels_ < 1 || audio_channels_ > 2) audio_channels_ = 1;
             sdx2_state_[0] = sdx2_state_[1] = 0;
         } else if (c.tag == kTagSNDS && c.sub == kTagSSMP && c.size > 0x18) {
             uint32_t nbytes = rd_be32(c.data + 0x14);
-            if (0x18 + nbytes > c.size) nbytes = c.size - 0x18;
+            if (nbytes > c.size - 0x18) nbytes = c.size - 0x18;
             if (nbytes > 0) {
                 std::vector<int16_t> pcm(nbytes);
                 tdk_sdx2(c.data + 0x18, nbytes, audio_channels_, sdx2_state_, pcm.data());
@@ -189,7 +197,7 @@ bool CinepakPlayer::step_frame(AudioEngine* audio) {
             }
         } else if (c.tag == kTagFILM && c.sub == kTagFRME && c.size > 0x1c && codec_) {
             uint32_t fsz = rd_be32(c.data + 0x18);
-            if (0x1c + fsz > c.size) fsz = c.size - 0x1c;
+            if (fsz > c.size - 0x1c) fsz = c.size - 0x1c;
             if (tdk_cinepak_frame(codec_, c.data + 0x1c, fsz) == 0) {
                 const uint8_t* rgb = tdk_cinepak_rgb(codec_);
                 const size_t npix = static_cast<size_t>(width_ * height_);
