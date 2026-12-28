@@ -52,6 +52,7 @@ int main(int argc, char** argv) {
     bool vr_mode = false;
     bool check_only = false;
     bool smoke_load = false;
+    bool start_direct = false;
 
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--disc") == 0 && i + 1 < argc) {
@@ -60,12 +61,14 @@ int main(int argc, char** argv) {
             vr_mode = true;
         } else if (std::strcmp(argv[i], "--flat") == 0) {
             vr_mode = false;
+        } else if (std::strcmp(argv[i], "--direct") == 0) {
+            start_direct = true;
         } else if (std::strcmp(argv[i], "--check-disc") == 0) {
             check_only = true;
         } else if (std::strcmp(argv[i], "--smoke-load") == 0) {
             smoke_load = true;
         } else if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0) {
-            IM_LOGI("Usage: immercenary [--disc PATH] [--flat | --vr] [--check-disc] [--smoke-load]");
+            IM_LOGI("Usage: immercenary [--disc PATH] [--flat | --vr] [--direct] [--check-disc] [--smoke-load]");
             return 0;
         }
     }
@@ -79,7 +82,7 @@ int main(int argc, char** argv) {
     if (check_only) return 0;
 
     im::OverworldApp app;
-    if (!app.load_assets(vfs)) {
+    if (!app.load_assets(vfs, smoke_load || start_direct)) {
         IM_LOGE("Failed to load overworld assets from disc.");
         return 1;
     }
@@ -87,12 +90,17 @@ int main(int argc, char** argv) {
     if (smoke_load) {
         im::PlayerInput in{};
         in.move_forward = 1.0f;
+        in.fire = true;
+        in.fire_pressed = true;
         for (int t = 0; t < 600; ++t) {
             app.sim().step_tick(in, app.floor(), app.radar());
+            in.fire_pressed = false;
         }
-        IM_LOGI("Smoke test OK: 600 ticks -> player=(%.1f, %.1f, eye=%.1f), lakePhase=%d, movers=%zu",
+        IM_LOGI("Smoke test OK: 600 ticks -> player=(%.1f, %.1f, eye=%.1f), rank=%u, DOA=(%.1f/%.1f/%.1f), fonts=%d, sfx=%d, lts=%d",
                 app.sim().interp_x(1.0f), app.sim().interp_y(1.0f), app.sim().interp_eye_z(1.0f),
-                app.sim().lake_phase(), app.sim().movers().size());
+                static_cast<unsigned>(app.sim().save().rank()),
+                app.sim().save().d_float(), app.sim().save().o_float(), app.sim().save().a_float(),
+                app.hud().fonts().loaded_count(), app.audio().loaded_sfx_count(), app.doasys().rule_count());
         return 0;
     }
 
@@ -102,15 +110,19 @@ int main(int argc, char** argv) {
 
 #ifdef IM_ENABLE_VR
     if (vr_mode) {
+        SDL_Init(SDL_INIT_AUDIO);
+        app.audio().start_device();
         im::VkContext vk;
         im::XrContext xr;
         if (!xr.init(vk)) {
             IM_LOGE("Failed to initialize OpenXR VR session.");
+            SDL_Quit();
             return 2;
         }
         if (!app.init_gpu(vk)) {
-            IM_LOGE("Failed to initialize Vulkan world renderer for VR.");
+            IM_LOGE("Failed to initialize Vulkan renderer for VR.");
             xr.shutdown(vk);
+            SDL_Quit();
             return 2;
         }
         while (xr.poll_events()) {
@@ -120,15 +132,25 @@ int main(int argc, char** argv) {
             float elapsed = std::chrono::duration<float>(now - t0).count();
 
             im::PlayerInput in{};
-            xr.poll_input(in);
-            float alpha = xr.is_focused() ? app.update(dt, in) : 0.0f;
-            if (!xr.render_world_frame(vk, &app.renderer(), &app.world(), &app.floor(),
+            xr.poll_input(in, &app.sim());
+            im::FrontendInput fe{};
+            fe.up = in.menu_up;
+            fe.down = in.menu_down;
+            fe.confirm = in.fire_pressed || in.cycle_weapon_next;
+            fe.back = in.toggle_pause;
+            fe.next_page = in.toggle_map;
+
+            float alpha = xr.is_focused() ? app.update(dt, in, fe) : 0.0f;
+            if (!xr.render_world_frame(vk, &app.renderer(), &app.hud(), &app.frontend(),
+                                       &app.shell(), &app.film(), &app.doasys(),
+                                       &app.world(), &app.floor(), &app.radar(),
                                        &app.sim(), alpha, elapsed)) {
                 break;
             }
         }
         app.shutdown_gpu(vk);
         xr.shutdown(vk);
+        SDL_Quit();
         return 0;
     }
 #else
@@ -138,12 +160,13 @@ int main(int argc, char** argv) {
     }
 #endif
 
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_AUDIO)) {
         IM_LOGE("SDL_Init failed: %s", SDL_GetError());
         return 2;
     }
+    app.audio().start_device();
 
-    SDL_Window* window = SDL_CreateWindow("Immercenary (Native Decomp - Phase 1 Overworld)",
+    SDL_Window* window = SDL_CreateWindow("Immercenary (Native Decomp - Phase 3 Shell, Theater, DOAsys & Audio)",
                                           1280, 720, SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
     if (!window) {
         IM_LOGE("SDL_CreateWindow failed: %s", SDL_GetError());
@@ -163,46 +186,117 @@ int main(int argc, char** argv) {
         return 2;
     }
     if (!app.init_gpu(vk)) {
-        IM_LOGE("Failed to initialize Vulkan world renderer");
+        IM_LOGE("Failed to initialize Vulkan world/HUD/frontend renderer");
         vk.shutdown();
         SDL_DestroyWindow(window);
         SDL_Quit();
         return 2;
     }
 
-    IM_LOGI("Controls: WASD move, Mouse/Arrows look (click window to capture mouse), Shift sprint, M toggle 3DO momentum, Esc quit");
+    IM_LOGI("Controls: WASD move, Mouse look, LMB/Space fire, 1/2/3 slots, Q/E/Wheel cycle weapon, Tab map, P pause, T DOAsys Spire, Esc back/quit");
 
     bool running = true;
     bool mouse_captured = false;
     bool authentic_momentum = false;
     float pitch_deg = 0.0f;
     SDL_Gamepad* pad = nullptr;
+    bool lmb_down = false;
 
     while (running) {
         auto now = Clock::now();
         float dt = std::chrono::duration<float>(now - prev).count();
         prev = now;
 
+        im::PlayerInput in{};
+        im::FrontendInput fe{};
+        in.authentic_momentum = authentic_momentum;
+        const bool in_overworld = (app.shell().mode() == im::ShellMode::Overworld);
+
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_EVENT_QUIT) {
                 running = false;
-            } else if (e.type == SDL_EVENT_KEY_DOWN) {
-                if (e.key.scancode == SDL_SCANCODE_ESCAPE) {
-                    if (mouse_captured) {
-                        mouse_captured = false;
-                        SDL_SetWindowRelativeMouseMode(window, false);
-                    } else {
-                        running = false;
+            } else if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) {
+                if (!in_overworld) {
+                    switch (e.key.scancode) {
+                        case SDL_SCANCODE_UP: case SDL_SCANCODE_W: fe.up = true; break;
+                        case SDL_SCANCODE_DOWN: case SDL_SCANCODE_S: fe.down = true; break;
+                        case SDL_SCANCODE_RETURN: case SDL_SCANCODE_SPACE: fe.confirm = true; break;
+                        case SDL_SCANCODE_TAB: fe.next_page = true; break;
+                        case SDL_SCANCODE_F: fe.watch_intro = true; break;
+                        case SDL_SCANCODE_1: fe.quick_num = 1; break;
+                        case SDL_SCANCODE_2: fe.quick_num = 2; break;
+                        case SDL_SCANCODE_3: fe.quick_num = 3; break;
+                        case SDL_SCANCODE_ESCAPE:
+                            if (app.shell().mode() == im::ShellMode::TitleMenu) running = false;
+                            else fe.back = true;
+                            break;
+                        default: break;
                     }
-                } else if (e.key.scancode == SDL_SCANCODE_M) {
-                    authentic_momentum = !authentic_momentum;
-                    IM_LOGI("Movement mode: %s", authentic_momentum ? "Authentic 3DO Momentum" : "Direct Locomotion");
+                } else {
+                    switch (e.key.scancode) {
+                        case SDL_SCANCODE_ESCAPE:
+                            if (app.sim().is_paused()) {
+                                in.toggle_pause = true;
+                            } else if (mouse_captured) {
+                                mouse_captured = false;
+                                SDL_SetWindowRelativeMouseMode(window, false);
+                            } else {
+                                app.shell().set_mode(im::ShellMode::TitleMenu);
+                                app.shell().set_menu_cursor(1);
+                            }
+                            break;
+                        case SDL_SCANCODE_P: in.toggle_pause = true; break;
+                        case SDL_SCANCODE_TAB: in.toggle_map = true; break;
+                        case SDL_SCANCODE_T: app.enter_doasys_spire(); break;
+                        case SDL_SCANCODE_M:
+                            authentic_momentum = !authentic_momentum;
+                            IM_LOGI("Movement mode: %s", authentic_momentum ? "Authentic 3DO Momentum" : "Direct Locomotion");
+                            break;
+                        case SDL_SCANCODE_Q: in.cycle_weapon_prev = true; break;
+                        case SDL_SCANCODE_E: in.cycle_weapon_next = true; break;
+                        case SDL_SCANCODE_1: in.select_slot = 0; break;
+                        case SDL_SCANCODE_2: in.select_slot = 1; break;
+                        case SDL_SCANCODE_3: in.select_slot = 2; break;
+                        case SDL_SCANCODE_SPACE:
+                            if (app.sim().is_paused()) in.menu_select = true;
+                            else in.fire_pressed = true;
+                            break;
+                        case SDL_SCANCODE_RETURN:
+                            if (app.sim().is_paused()) in.menu_select = true;
+                            break;
+                        case SDL_SCANCODE_UP:
+                        case SDL_SCANCODE_W:
+                            if (app.sim().is_paused()) in.menu_up = true;
+                            break;
+                        case SDL_SCANCODE_DOWN:
+                        case SDL_SCANCODE_S:
+                            if (app.sim().is_paused()) in.menu_down = true;
+                            break;
+                        default:
+                            break;
+                    }
                 }
-            } else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && !mouse_captured) {
-                mouse_captured = true;
-                SDL_SetWindowRelativeMouseMode(window, true);
-            } else if (e.type == SDL_EVENT_MOUSE_MOTION && mouse_captured) {
+            } else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+                if (in_overworld && e.button.button == SDL_BUTTON_LEFT) {
+                    if (!mouse_captured) {
+                        mouse_captured = true;
+                        SDL_SetWindowRelativeMouseMode(window, true);
+                    } else if (app.sim().is_paused()) {
+                        in.menu_select = true;
+                    } else {
+                        lmb_down = true;
+                        in.fire_pressed = true;
+                    }
+                } else if (in_overworld && e.button.button == SDL_BUTTON_RIGHT) {
+                    in.cycle_weapon_next = true;
+                }
+            } else if (e.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+                if (e.button.button == SDL_BUTTON_LEFT) lmb_down = false;
+            } else if (e.type == SDL_EVENT_MOUSE_WHEEL && in_overworld) {
+                if (e.wheel.y > 0) in.cycle_weapon_next = true;
+                else if (e.wheel.y < 0) in.cycle_weapon_prev = true;
+            } else if (e.type == SDL_EVENT_MOUSE_MOTION && in_overworld && mouse_captured && !app.sim().is_paused()) {
                 app.sim().set_yaw_deg(app.sim().yaw_deg() - e.motion.xrel * 0.18f);
                 pitch_deg = std::clamp(pitch_deg - e.motion.yrel * 0.18f, -75.0f, 75.0f);
             } else if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
@@ -216,53 +310,86 @@ int main(int argc, char** argv) {
             }
         }
 
-        const bool* k = SDL_GetKeyboardState(nullptr);
-        im::PlayerInput in{};
-        in.authentic_momentum = authentic_momentum;
-        if (k[SDL_SCANCODE_W] || k[SDL_SCANCODE_UP])    in.move_forward += 1.0f;
-        if (k[SDL_SCANCODE_S] || k[SDL_SCANCODE_DOWN])  in.move_forward -= 1.0f;
-        if (k[SDL_SCANCODE_D])                          in.move_right += 1.0f;
-        if (k[SDL_SCANCODE_A])                          in.move_right -= 1.0f;
-        if (k[SDL_SCANCODE_LEFT])                       in.turn_yaw += 120.0f;
-        if (k[SDL_SCANCODE_RIGHT])                      in.turn_yaw -= 120.0f;
-        in.sprint = k[SDL_SCANCODE_LSHIFT] || k[SDL_SCANCODE_RSHIFT];
-
-        if (pad) {
-            float lx = static_cast<float>(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX)) / 32767.0f;
-            float ly = static_cast<float>(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY)) / 32767.0f;
-            float rx = static_cast<float>(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX)) / 32767.0f;
-            if (std::abs(lx) > 0.15f) in.move_right += lx;
-            if (std::abs(ly) > 0.15f) in.move_forward -= ly;
-            if (std::abs(rx) > 0.15f) in.turn_yaw -= rx * 140.0f;
+        if (!in_overworld && mouse_captured) {
+            mouse_captured = false;
+            SDL_SetWindowRelativeMouseMode(window, false);
         }
 
-        float alpha = app.update(dt, in);
+        if (in_overworld) {
+            const bool* k = SDL_GetKeyboardState(nullptr);
+            if (k[SDL_SCANCODE_W] || k[SDL_SCANCODE_UP])    in.move_forward += 1.0f;
+            if (k[SDL_SCANCODE_S] || k[SDL_SCANCODE_DOWN])  in.move_forward -= 1.0f;
+            if (k[SDL_SCANCODE_D])                          in.move_right += 1.0f;
+            if (k[SDL_SCANCODE_A])                          in.move_right -= 1.0f;
+            if (k[SDL_SCANCODE_LEFT])                       in.turn_yaw += 120.0f;
+            if (k[SDL_SCANCODE_RIGHT])                      in.turn_yaw -= 120.0f;
+            in.sprint = k[SDL_SCANCODE_LSHIFT] || k[SDL_SCANCODE_RSHIFT];
+            in.fire = lmb_down || k[SDL_SCANCODE_SPACE];
 
-        // Compute desktop 3D camera in Vulkan meters (x=East, y=Up, z=South)
-        glm::vec3 eye_m = im::VkWorldRenderer::world_to_vk(app.sim().interp_x(alpha),
-                                                           app.sim().interp_y(alpha),
-                                                           app.sim().interp_eye_z(alpha));
-        float yr = glm::radians(app.sim().yaw_deg());
-        float pr = glm::radians(pitch_deg);
-        glm::vec3 fwd(std::cos(yr) * std::cos(pr),
-                      std::sin(pr),
-                      -std::sin(yr) * std::cos(pr));
-        glm::vec3 right_horiz(std::sin(yr), 0.0f, std::cos(yr));
+            float yr_aim = glm::radians(app.sim().yaw_deg());
+            float pr_aim = glm::radians(pitch_deg);
+            glm::vec3 aim_dir_vk(std::cos(yr_aim) * std::cos(pr_aim),
+                                 std::sin(pr_aim),
+                                 -std::sin(yr_aim) * std::cos(pr_aim));
+            glm::vec3 aim_dir_w = im::VkWorldRenderer::vk_dir_to_world(aim_dir_vk);
+            in.use_aim_ray = true;
+            in.aim_origin_wx = app.sim().player_x() + aim_dir_w.x * 1.5f;
+            in.aim_origin_wy = app.sim().player_y() + aim_dir_w.y * 1.5f;
+            in.aim_origin_wz = app.sim().player_eye_z() - 0.6f;
+            in.aim_dir_wx = aim_dir_w.x;
+            in.aim_dir_wy = aim_dir_w.y;
+            in.aim_dir_wz = aim_dir_w.z;
 
-        app.renderer().prepare_frame(app.world(), app.floor(), app.sim(), alpha, eye_m, right_horiz);
+            if (pad) {
+                float lx = static_cast<float>(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX)) / 32767.0f;
+                float ly = static_cast<float>(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY)) / 32767.0f;
+                float rx = static_cast<float>(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX)) / 32767.0f;
+                float rt = static_cast<float>(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)) / 32767.0f;
+                if (std::abs(lx) > 0.15f) in.move_right += lx;
+                if (std::abs(ly) > 0.15f) in.move_forward -= ly;
+                if (std::abs(rx) > 0.15f) in.turn_yaw -= rx * 140.0f;
+                if (rt > 0.5f) in.fire = true;
+            }
+        }
 
-        VkExtent2D ext = vk.swapchain_extent();
-        float aspect = (ext.height > 0) ? static_cast<float>(ext.width) / static_cast<float>(ext.height) : 16.0f / 9.0f;
-        glm::mat4 proj = glm::perspectiveRH_ZO(glm::radians(70.0f), aspect, 0.1f, 200.0f);
-        proj[1][1] *= -1.0f;  // Vulkan clip Y down
-        glm::mat4 view = glm::lookAt(eye_m, eye_m + fwd, glm::vec3(0.0f, 1.0f, 0.0f));
-        glm::mat4 vp = proj * view;
-
+        float alpha = app.update(dt, in, fe);
         const float clear_sky[4] = {0.02f, 0.03f, 0.07f, 1.0f};
-        if (!vk.render_desktop_frame(clear_sky, [&](VkCommandBuffer cb, VkExtent2D e2) {
-                app.renderer().record_draw(cb, e2, vp, eye_m, app.sim());
-            })) {
-            running = false;
+
+        if (app.shell().mode() != im::ShellMode::Overworld) {
+            app.frontend().update_and_upload(vk, app.shell(), app.sim().save(),
+                                             app.hud().fonts(), app.film(), app.doasys());
+            if (!vk.render_desktop_frame(clear_sky, [&](VkCommandBuffer cb, VkExtent2D e2) {
+                    app.frontend().record_draw_2d(cb, e2);
+                })) {
+                running = false;
+            }
+        } else {
+            glm::vec3 eye_m = im::VkWorldRenderer::world_to_vk(app.sim().interp_x(alpha),
+                                                               app.sim().interp_y(alpha),
+                                                               app.sim().interp_eye_z(alpha));
+            float yr = glm::radians(app.sim().yaw_deg());
+            float pr = glm::radians(pitch_deg);
+            glm::vec3 fwd(std::cos(yr) * std::cos(pr),
+                          std::sin(pr),
+                          -std::sin(yr) * std::cos(pr));
+            glm::vec3 right_horiz(std::sin(yr), 0.0f, std::cos(yr));
+
+            app.renderer().prepare_frame(app.world(), app.floor(), app.sim(), alpha, eye_m, right_horiz, nullptr);
+            app.hud().update_and_upload(vk, app.sim(), app.radar(), alpha, false);
+
+            VkExtent2D ext = vk.swapchain_extent();
+            float aspect = (ext.height > 0) ? static_cast<float>(ext.width) / static_cast<float>(ext.height) : 16.0f / 9.0f;
+            glm::mat4 proj = glm::perspectiveRH_ZO(glm::radians(70.0f), aspect, 0.1f, 200.0f);
+            proj[1][1] *= -1.0f;
+            glm::mat4 view = glm::lookAt(eye_m, eye_m + fwd, glm::vec3(0.0f, 1.0f, 0.0f));
+            glm::mat4 vp = proj * view;
+
+            if (!vk.render_desktop_frame(clear_sky, [&](VkCommandBuffer cb, VkExtent2D e2) {
+                    app.renderer().record_draw(cb, e2, vp, eye_m, app.sim());
+                    app.hud().record_draw_2d(cb, e2);
+                })) {
+                running = false;
+            }
         }
     }
 

@@ -59,6 +59,33 @@ void WorldSim::set_yaw_deg(float deg) {
     if (yaw_deg_ < 0.0f) yaw_deg_ += 360.0f;
 }
 
+void WorldSim::teleport_player(float wx, float wy, float yaw_deg) {
+    x_ = prev_x_ = std::clamp(wx, static_cast<float>(min_x_), static_cast<float>(max_x_));
+    y_ = prev_y_ = std::clamp(wy, static_cast<float>(min_y_), static_cast<float>(max_y_));
+    set_yaw_deg(yaw_deg);
+    speed_3do_ = 0.0f;
+}
+
+void WorldSim::apply_player_impulse(float dx, float dy, const RadarMaps& radar) {
+    int32_t nx = static_cast<int32_t>(std::floor(x_ + dx));
+    int32_t cy = static_cast<int32_t>(std::floor(y_));
+    if ((radar.probe_at(nx, cy) & 1) && radar.inside_world(nx, cy)) x_ += dx;
+    int32_t cx = static_cast<int32_t>(std::floor(x_));
+    int32_t ny = static_cast<int32_t>(std::floor(y_ + dy));
+    if ((radar.probe_at(cx, ny) & 1) && radar.inside_world(cx, ny)) y_ += dy;
+}
+
+void WorldSim::set_active_weapon_slot(int slot) {
+    active_slot_ = std::clamp(slot, 0, 2);
+}
+
+void WorldSim::cycle_active_weapon(int dir) {
+    int cur = save_.slot_weapon(active_slot_);
+    int nxt = save_.next_weapon(cur, dir, game_mode_);
+    save_.set_slot_weapon(active_slot_, nxt);
+    combat_.post_banner(save_, std::string("EQUIPPED: ") + SaveState::weapon_name(nxt), false, tick_, 90);
+}
+
 void WorldSim::seed_doa_field() {
     // 0x01a1cc mode 0: diagonal kind shear (0, 1, 2 with extra step per row) + charge 10..500
     int kind = 0;
@@ -75,7 +102,7 @@ void WorldSim::seed_doa_field() {
     }
 }
 
-bool WorldSim::find_open_spot(int anchor_x, int anchor_y, int spread, RadarMaps& radar, int& out_x, int& out_y) {
+bool WorldSim::find_open_spot(int anchor_x, int anchor_y, int spread, const RadarMaps& radar, int& out_x, int& out_y) {
     int s = spread;
     for (int widen = 0; widen < 4; ++widen) {
         for (int tries = 0; tries < 32; ++tries) {
@@ -104,6 +131,47 @@ void WorldSim::set_mover_heading(MoverState& m, int32_t h_f16) {
     update_mover_velocity(m);
 }
 
+void WorldSim::spawn_replacement_mover(int cid, const RadarMaps& radar) {
+    int sx = 0, sy = 0;
+    if (!find_open_spot(static_cast<int>(x_), static_cast<int>(y_), 260, radar, sx, sy)) return;
+
+    MoverState m{};
+    m.x = m.prev_x = sx << 16;
+    m.y = m.prev_y = sy << 16;
+    m.cid = cid;
+    m.crowd = -1;
+    m.gait = 2;
+    m.rate = 0x3000;
+    m.decide_at = static_cast<int>(tick_) + static_cast<int>(rng_.below(60));
+    m.aim_at = static_cast<int>(tick_) + static_cast<int>(rng_.below(30));
+    m.rank = save_.alloc_mover_rank_for_tier(cid);
+    m.goner_doa_kind = 1 + static_cast<int>(rng_.below(3));
+
+    if (movers_b3d_ && cid >= 0 && static_cast<size_t>(cid) < movers_b3d_->classes.size()) {
+        const auto& cls = movers_b3d_->classes[static_cast<size_t>(cid)];
+        size_t slot = (cls.anims.size() > 1) ? 1 : 0;
+        if (slot < cls.anims.size()) {
+            const auto& an = cls.anims[slot];
+            m.width = static_cast<float>(an.width_f16) / 65536.0f;
+            m.height = static_cast<float>(an.height_f16) / 65536.0f;
+            m.ground_offset = static_cast<float>(an.ground_f16) / 65536.0f;
+            m.step = an.rate_f16 > 0 ? an.rate_f16 : 0x10000;
+        }
+        int base_d = std::max<int>(2, cls.stats[0]);
+        int base_o = std::max<int>(2, cls.stats[1]);
+        int base_a = std::max<int>(2, cls.stats[2]);
+        m.d = m.dmax = base_d << 16;
+        m.o = m.omax = base_o << 16;
+        m.a = m.amax = base_a << 16;
+    }
+    if (m.width <= 0.1f) m.width = 6.0f;
+    if (m.height <= 0.1f) m.height = 14.0f;
+    set_mover_heading(m, static_cast<int32_t>(rng_.bits(8) << 16));
+    m.dest_x = sx;
+    m.dest_y = sy;
+    movers_.push_back(m);
+}
+
 void WorldSim::spawn_initial_movers(const MoversB3D& movers_b3d, RadarMaps& radar) {
     movers_.clear();
     radar.look_from(static_cast<int32_t>(std::floor(x_)), static_cast<int32_t>(std::floor(y_)));
@@ -124,6 +192,8 @@ void WorldSim::spawn_initial_movers(const MoversB3D& movers_b3d, RadarMaps& rada
         m.rate = 0x3000;  // 0.1875 world units / tick (NewCrowds)
         m.decide_at = static_cast<int>(rng_.below(60));
         m.aim_at = static_cast<int>(rng_.below(30));
+        m.rank = save_.alloc_mover_rank_for_tier(cid);
+        m.goner_doa_kind = 1 + static_cast<int>(rng_.below(3));
 
         if (cid >= 0 && static_cast<size_t>(cid) < movers_b3d.classes.size()) {
             const auto& cls = movers_b3d.classes[static_cast<size_t>(cid)];
@@ -135,6 +205,12 @@ void WorldSim::spawn_initial_movers(const MoversB3D& movers_b3d, RadarMaps& rada
                 m.ground_offset = static_cast<float>(an.ground_f16) / 65536.0f;
                 m.step = an.rate_f16 > 0 ? an.rate_f16 : 0x10000;
             }
+            int base_d = std::max<int>(2, cls.stats[0]);
+            int base_o = std::max<int>(2, cls.stats[1]);
+            int base_a = std::max<int>(2, cls.stats[2]);
+            m.d = m.dmax = base_d << 16;
+            m.o = m.omax = base_o << 16;
+            m.a = m.amax = base_a << 16;
         }
         if (m.width <= 0.1f) m.width = 6.0f;
         if (m.height <= 0.1f) m.height = 14.0f;
@@ -152,6 +228,8 @@ void WorldSim::spawn_initial_movers(const MoversB3D& movers_b3d, RadarMaps& rada
         crowds_[i].target_y = crowds_[i].y;
         crowds_[i].retarget_at = 0x4b0;
         crowds_[i].want = 6 + static_cast<int>(rng_.below(5));
+        crowds_[i].alarmed = false;
+        crowds_[i].alarm_until_tick = 0;
 
         for (int k = 0; k < crowds_[i].want; ++k) {
             int sx = 0, sy = 0;
@@ -161,7 +239,7 @@ void WorldSim::spawn_initial_movers(const MoversB3D& movers_b3d, RadarMaps& rada
         }
     }
 
-    // PopulateWorld near player (10..13 rithms within 128 units + a few tier leaders Picasso/Tork)
+    // PopulateWorld near player (10..13 rithms within 128 units + tier leaders Picasso/Tork)
     int near_count = 10 + static_cast<int>(rng_.bits(2));
     for (int k = 0; k < near_count; ++k) {
         int sx = 0, sy = 0;
@@ -171,15 +249,18 @@ void WorldSim::spawn_initial_movers(const MoversB3D& movers_b3d, RadarMaps& rada
         }
     }
 
-    IM_LOGI("WorldSim: spawned %zu living overworld rithms (4 crowds + player neighborhood)", movers_.size());
+    IM_LOGI("WorldSim: spawned %zu living overworld rithms (rank=%u, tier=%d, 64 pickups)",
+            movers_.size(), static_cast<unsigned>(save_.rank()), save_.player_tier());
 }
 
 void WorldSim::init(const WorldB3D& world, const MoversB3D& movers_b3d,
-                    const FloorAssets& floor, RadarMaps& radar, uint32_t seed) {
+                    const FloorAssets& floor, RadarMaps& radar, uint32_t seed, int game_mode) {
     min_x_ = world.min_x;
     max_x_ = world.max_x;
     min_y_ = world.min_y;
     max_y_ = world.max_y;
+    game_mode_ = game_mode;
+    movers_b3d_ = &movers_b3d;
 
     // Starting point from PerfectLocation.Init: south of the DOAsys spire, looking North
     x_ = prev_x_ = 0.0f;
@@ -191,20 +272,33 @@ void WorldSim::init(const WorldB3D& world, const MoversB3D& movers_b3d,
     speed_3do_ = 0.0f;
     hold_ticks_ = 0;
     bob_phase_ = 0.0f;
-    agility_ = agility_max_ = 12.0f;
     tick_ = 0;
     lake_timer_ = 0;
     lake_phase_ = 0;
     city_power_level_ = 7;
     draw_distance_ = 250.0f;
 
+    active_slot_ = 2;
+    map_large_mode_ = false;
+    paused_ = false;
+    pause_cursor_ = 0;
+    game_over_ = false;
+    return_to_lab_ = false;
+    shape_cache_[0] = 0;
+    shape_cache_[1] = 1;
+
     rng_.srand(seed);
+    radar.look_from(static_cast<int32_t>(std::floor(x_)), static_cast<int32_t>(std::floor(y_)));
+    save_.init_new_game(&movers_b3d, rng_, &radar, min_x_, max_x_, min_y_, max_y_, game_mode_);
+    save_.enter_perfect(game_mode_);
+    combat_.reset();
+
     seed_doa_field();
     spawn_initial_movers(movers_b3d, radar);
 }
 
 void WorldSim::apply_hmd_offset(float dx_world, float dy_world, RadarMaps& radar) {
-    if (std::abs(dx_world) < 1e-5f && std::abs(dy_world) < 1e-5f) return;
+    if (paused_ || (std::abs(dx_world) < 1e-5f && std::abs(dy_world) < 1e-5f)) return;
     radar.look_from(static_cast<int32_t>(std::floor(x_)), static_cast<int32_t>(std::floor(y_)));
     int32_t nx = static_cast<int32_t>(std::floor(x_ + dx_world));
     int32_t cy = static_cast<int32_t>(std::floor(y_));
@@ -218,9 +312,51 @@ void WorldSim::apply_hmd_offset(float dx_world, float dy_world, RadarMaps& radar
     }
 }
 
-void WorldSim::step_mover(MoverState& m, const FloorAssets& floor, RadarMaps& radar) {
+void WorldSim::handle_pause_input(const PlayerInput& input) {
+    // 4 rows matching DrawPauseRow (0x024adc):
+    //   0: SELECT AMMO (cycles active slot weapon)
+    //   1: MESSAGE VERBOSITY (0x0254cc)
+    //   2: MUSIC ON / OFF (0x025518)
+    //   3: RETURN TO LAB
+    if (input.menu_up) {
+        pause_cursor_ = (pause_cursor_ + 3) % 4;
+    }
+    if (input.menu_down) {
+        pause_cursor_ = (pause_cursor_ + 1) % 4;
+    }
+    if (input.menu_select) {
+        switch (pause_cursor_) {
+            case 0:
+                cycle_active_weapon(1);
+                break;
+            case 1:
+                save_.cycle_message_verbosity();
+                break;
+            case 2:
+                save_.toggle_music();
+                break;
+            case 3:
+                return_to_lab_ = true;
+                paused_ = false;
+                break;
+            default:
+                break;
+        }
+    }
+}
+
+void WorldSim::step_mover(MoverState& m, const FloorAssets& floor, const RadarMaps& radar) {
     m.prev_x = m.x;
     m.prev_y = m.y;
+
+    if (m.crashed) return;
+
+    // Expire stun / ice statuses
+    if ((m.stunned || m.frozen) && tick_ >= m.status_until_tick) {
+        m.stunned = false;
+        m.frozen = false;
+    }
+    if (m.stunned || m.frozen) return;
 
     int32_t wx = m.x >> 16;
     int32_t wy = m.y >> 16;
@@ -232,12 +368,16 @@ void WorldSim::step_mover(MoverState& m, const FloorAssets& floor, RadarMaps& ra
         m.decide_at = static_cast<int>(tick_) + 60 + static_cast<int>(rng_.below(60));
         int anchor_x = (m.crowd >= 0 && m.crowd < 4) ? crowds_[m.crowd].x : wx;
         int anchor_y = (m.crowd >= 0 && m.crowd < 4) ? crowds_[m.crowd].y : wy;
+        if (m.alarmed) {
+            // Hostile mover moves toward player neighborhood
+            anchor_x = static_cast<int>(x_);
+            anchor_y = static_cast<int>(y_);
+        }
         int nx = wx, ny = wy;
-        if (find_open_spot(anchor_x, anchor_y, 160, radar, nx, ny)) {
+        if (find_open_spot(anchor_x, anchor_y, m.alarmed ? 64 : 160, radar, nx, ny)) {
             m.dest_x = nx;
             m.dest_y = ny;
         }
-        // Choose gait: mostly walking (2), occasionally pausing (0) or jogging (3)
         uint32_t r = rng_.below(10);
         m.gait = (r == 0) ? 0 : ((r >= 8) ? 3 : 2);
     }
@@ -251,7 +391,6 @@ void WorldSim::step_mover(MoverState& m, const FloorAssets& floor, RadarMaps& ra
 
     // TurnMover (0x00a4a4)
     int32_t diff = static_cast<int32_t>(static_cast<uint32_t>(m.heading) - static_cast<uint32_t>(m.want_heading));
-    // Wrap signed shortest arc in 24-bit angle space
     if (diff > 0x800000) diff -= 0x1000000;
     if (diff < -0x800000) diff += 0x1000000;
     int32_t ad = std::abs(diff);
@@ -311,9 +450,34 @@ void WorldSim::step_mover(MoverState& m, const FloorAssets& floor, RadarMaps& ra
 }
 
 void WorldSim::step_tick(const PlayerInput& input, const FloorAssets& floor, RadarMaps& radar) {
+    // Pause toggle & pause menu handling
+    if (input.toggle_pause) {
+        paused_ = !paused_;
+    }
+    if (input.toggle_map) {
+        toggle_map_mode();
+    }
+    if (paused_) {
+        prev_x_ = x_;
+        prev_y_ = y_;
+        prev_eye_z_ = eye_z_;
+        handle_pause_input(input);
+        return;
+    }
+
     prev_x_ = x_;
     prev_y_ = y_;
     prev_eye_z_ = eye_z_;
+
+    // Weapon selection & cycling
+    if (input.select_slot >= 0 && input.select_slot <= 2) {
+        set_active_weapon_slot(input.select_slot);
+    }
+    if (input.cycle_weapon_next) {
+        cycle_active_weapon(1);
+    } else if (input.cycle_weapon_prev) {
+        cycle_active_weapon(-1);
+    }
 
     // Yaw turning (continuous + snap)
     if (std::abs(input.snap_yaw_deg) > 1e-4f) {
@@ -326,18 +490,19 @@ void WorldSim::step_tick(const PlayerInput& input, const FloorAssets& floor, Rad
     double rad = static_cast<double>(yaw_deg_) * (kPi / 180.0);
     float fx = static_cast<float>(std::cos(rad));
     float fy = static_cast<float>(std::sin(rad));
-    // Right vector in Immercenary (x=East, y=North, z=Up): (fy, -fx)
     float rx = fy;
     float ry = -fx;
 
     bool in_lake = (floor.tile_at_world(x_, y_) == kLakeTile);
     float dx = 0.0f, dy = 0.0f;
+    float cur_agility = save_.a_float();
+    int32_t speed_for_tick_f16 = 0;
 
     if (input.authentic_momentum) {
         // Authentic 3DO ControlFrame momentum (0x01fd2c)
-        float max_fwd = 16.0f + agility_ * 0.125f;
-        float max_rev = -4.0f - agility_ * 0.125f;
-        float accel = 0.125f + agility_ / 1024.0f;
+        float max_fwd = 16.0f + cur_agility * 0.125f;
+        float max_rev = -4.0f - cur_agility * 0.125f;
+        float accel = 0.125f + cur_agility / 1024.0f;
         if (input.move_forward > 0.15f) {
             hold_ticks_ = std::min(120, hold_ticks_ + 1);
             speed_3do_ = std::min(max_fwd, speed_3do_ + accel + static_cast<float>(hold_ticks_) / 256.0f);
@@ -360,9 +525,12 @@ void WorldSim::step_tick(const PlayerInput& input, const FloorAssets& floor, Rad
         if (in_lake) step_len *= 0.25f;
         dx = fx * step_len;
         dy = fy * step_len;
+        speed_for_tick_f16 = static_cast<int32_t>(speed_3do_ * 65536.0f);
     } else {
-        // VR Comfort Direct Locomotion: responsive thumbstick/WASD with authentic top speed & lake slow
-        float top_units_per_sec = input.sprint ? 35.0f : 22.0f;
+        // VR Comfort Direct Locomotion: agility scales top speed slightly, sprinting drains Agility
+        float agility_bonus = std::min(10.0f, cur_agility * 0.12f);
+        bool can_sprint = input.sprint && (save_.a > 0x8000);
+        float top_units_per_sec = (can_sprint ? 32.0f : 20.0f) + agility_bonus;
         if (in_lake) top_units_per_sec *= 0.35f;
         float step_scale = top_units_per_sec * kTickDt;
         float mf = input.move_forward;
@@ -371,6 +539,10 @@ void WorldSim::step_tick(const PlayerInput& input, const FloorAssets& floor, Rad
         if (len > 1.0f) { mf /= len; mr /= len; }
         dx = (fx * mf + rx * mr) * step_scale;
         dy = (fy * mf + ry * mr) * step_scale;
+        // Feed realistic speed magnitude to GameTick's Agility drain when sprinting
+        if (can_sprint && len > 0.2f) {
+            speed_for_tick_f16 = static_cast<int32_t>(len * 18.0f * 65536.0f);
+        }
     }
 
     radar.look_from(static_cast<int32_t>(std::floor(x_)), static_cast<int32_t>(std::floor(y_)));
@@ -388,6 +560,45 @@ void WorldSim::step_tick(const PlayerInput& input, const FloorAssets& floor, Rad
     // Smooth eye height transition (6.0 normal, 2.0 in lake)
     float target_z = (floor.tile_at_world(x_, y_) == kLakeTile) ? 2.0f : 6.0f;
     eye_z_ += (target_z - eye_z_) * 0.15f;
+
+    // Run GameTick (0x01c764): Agility drain/refill & game over check
+    if (save_.game_tick(speed_for_tick_f16, 1, game_mode_)) {
+        game_over_ = true;
+    }
+    if (input.authentic_momentum && save_.a == 0) {
+        speed_3do_ = 200.0f / 65536.0f;
+    }
+
+    // Fire active weapon (either from 6DoF VR hand ray or desktop camera muzzle)
+    int active_wid = active_weapon_id();
+    bool trigger_fire = (active_wid == WPN_STANDARD || active_wid == WPN_DEFAULT13)
+                            ? (input.fire || input.fire_pressed)
+                            : input.fire_pressed;
+    if (trigger_fire) {
+        float ox, oy, oz, adx, ady, adz;
+        if (input.use_aim_ray) {
+            ox = input.aim_origin_wx;
+            oy = input.aim_origin_wy;
+            oz = input.aim_origin_wz;
+            adx = input.aim_dir_wx;
+            ady = input.aim_dir_wy;
+            adz = input.aim_dir_wz;
+        } else {
+            // Authentic side offset from state word bit 23 (FireShot 0x029770)
+            float side_sign = save_.fire_side_left() ? -1.0f : 1.0f;
+            ox = x_ + rx * (1.2f * side_sign) + fx * 1.5f;
+            oy = y_ + ry * (1.2f * side_sign) + fy * 1.5f;
+            oz = eye_z_ - 0.8f;
+            adx = fx;
+            ady = fy;
+            adz = 0.0f;
+        }
+        bool fired = combat_.fire_player_weapon(*this, active_wid, ox, oy, oz, adx, ady, adz, game_mode_);
+        if (fired && active_wid == WPN_PUSHYA) {
+            // PUSHYA backward recoil (FireShot case 5)
+            apply_player_impulse(-adx * 3.0f, -ady * 3.0f, radar);
+        }
+    }
 
     // Animate lake palette every 6 ticks (0x00fd60)
     if (++lake_timer_ > 6) {
@@ -416,6 +627,14 @@ void WorldSim::step_tick(const PlayerInput& input, const FloorAssets& floor, Rad
     for (auto& m : movers_) {
         step_mover(m, floor, radar);
     }
+
+    // Step combat: projectiles, AoE, Huffman collection, weapon pickups, enemy fire
+    combat_.step_tick(*this, radar, game_mode_);
+
+    // Update saved position snapshot
+    save_.saved_x = static_cast<int32_t>(std::floor(x_));
+    save_.saved_y = static_cast<int32_t>(std::floor(y_));
+    save_.saved_facing = (static_cast<int32_t>(yaw_deg_ * (256.0f / 360.0f)) & 0xff);
 
     ++tick_;
 }

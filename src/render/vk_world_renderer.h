@@ -7,6 +7,7 @@
 #include "render/vk_context.h"
 
 #include <glm/glm.hpp>
+#include <glm/gtc/quaternion.hpp>
 
 #include <array>
 #include <cstdint>
@@ -20,6 +21,11 @@ struct WorldVertex {
     float uv[2];
     float shade;
     float bright;
+};
+
+struct FxVertex {
+    float pos[3];
+    float color[4];
 };
 
 struct GpuBuffer {
@@ -36,11 +42,24 @@ struct GpuTexture {
     VkDescriptorSet desc_set = VK_NULL_HANDLE;
 };
 
+// Optional 6DoF VR hand poses in Vulkan world meters (x=East, y=Up, z=South).
+struct VrHandVisual {
+    bool right_valid = false;
+    glm::vec3 right_pos_m{0.0f};
+    glm::quat right_rot{1.0f, 0.0f, 0.0f, 0.0f};
+    float laser_length_m = 25.0f;
+
+    bool left_valid = false;
+    glm::vec3 left_pos_m{0.0f};
+    glm::quat left_rot{1.0f, 0.0f, 0.0f, 0.0f};
+};
+
 // Unified Vulkan 1.1 3D overworld renderer (shared by Desktop Flatscreen AND Quest 3 / Steam Frame Stereo VR).
 // Draws:
 //  1) All 8,463 B3D wall quads in 1 batched draw call (static GPU buffer + packed wall/floor atlas)
-//  2) Dynamic 33x33 floor tile patch around player with animated lake frames (1 draw call)
+//  2) Dynamic 35x35 floor tile patch around player with animated lake frames (1 draw call)
 //  3) Upright cylindrical billboards for props, trees, item spawns, and 8-view turntable rithms (1 draw call)
+//  4) Alpha-blended 3D FX: energy bolts/beams, AoE explosions, Huffman static drops, weapon pickups, VR cyber-arm & laser
 class VkWorldRenderer {
 public:
     VkWorldRenderer() = default;
@@ -54,13 +73,14 @@ public:
 
     void shutdown(VkContext& vk);
 
-    // Build dynamic floor & sprite vertex buffers once per rendered frame (before drawing left/right eyes).
+    // Build dynamic floor, sprite & 3D FX vertex buffers once per rendered frame (before drawing left/right eyes).
     void prepare_frame(const WorldB3D& world,
                        const FloorAssets& floor,
                        const WorldSim& sim,
                        float alpha,
                        const glm::vec3& eye_pos_m,
-                       const glm::vec3& cam_right_horiz);
+                       const glm::vec3& cam_right_horiz,
+                       const VrHandVisual* vr_hands = nullptr);
 
     // Record 3D draw commands into an active render pass (works for both desktop & each XR eye).
     void record_draw(VkCommandBuffer cb,
@@ -75,8 +95,19 @@ public:
         return {wx * s, wz * s, -wy * s};
     }
 
+    // Inverse helper: Vulkan/XR meters (x=East, y=Up, z=South) -> Immercenary world units (x=East, y=North, z=Up).
+    static glm::vec3 vk_to_world(const glm::vec3& p) {
+        constexpr float inv = 1.0f / WorldSim::kWorldToMeters;
+        return {p.x * inv, -p.z * inv, p.y * inv};
+    }
+
+    static glm::vec3 vk_dir_to_world(const glm::vec3& d) {
+        return {d.x, -d.z, d.y};
+    }
+
 private:
     bool create_pipeline(VkContext& vk);
+    bool create_fx_pipeline(VkContext& vk);
     bool create_buffer(VkContext& vk, VkDeviceSize size, VkBufferUsageFlags usage,
                        VkMemoryPropertyFlags props, GpuBuffer& out, bool map = false);
     void destroy_buffer(VkContext& vk, GpuBuffer& buf);
@@ -85,12 +116,16 @@ private:
 
     void build_static_walls(VkContext& vk, const WorldB3D& world, const WorldCelBank& bank,
                             const FloorAssets& floor, const OverworldSprites& sprites);
+    void build_fx_geometry(const WorldSim& sim, float alpha, const VrHandVisual* vr_hands);
 
     VkDescriptorSetLayout desc_layout_ = VK_NULL_HANDLE;
     VkDescriptorPool desc_pool_ = VK_NULL_HANDLE;
     VkSampler sampler_ = VK_NULL_HANDLE;
     VkPipelineLayout pipeline_layout_ = VK_NULL_HANDLE;
     VkPipeline pipeline_ = VK_NULL_HANDLE;
+
+    VkPipelineLayout fx_pipeline_layout_ = VK_NULL_HANDLE;
+    VkPipeline fx_pipeline_ = VK_NULL_HANDLE;
 
     GpuTexture wall_floor_tex_{};
     GpuTexture sprite_tex_{};
@@ -119,11 +154,18 @@ private:
     GpuBuffer sprite_ib_{};
     uint32_t sprite_index_count_ = 0;
 
+    // Dynamic 3D FX GPU buffers (bolts, beams, explosions, Huffmans, weapon pickups, VR cyber-arm & laser)
+    GpuBuffer fx_vb_{};
+    GpuBuffer fx_ib_{};
+    uint32_t fx_index_count_ = 0;
+
     // CPU scratch vectors (reused each frame, zero heap churn)
     std::vector<WorldVertex> floor_verts_cpu_;
     std::vector<uint32_t> floor_inds_cpu_;
     std::vector<WorldVertex> sprite_verts_cpu_;
     std::vector<uint32_t> sprite_inds_cpu_;
+    std::vector<FxVertex> fx_verts_cpu_;
+    std::vector<uint32_t> fx_inds_cpu_;
 };
 
 }  // namespace im

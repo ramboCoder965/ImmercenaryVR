@@ -20,8 +20,11 @@
 
 #include "assets/b3d_loader.h"
 #include "assets/cel_assets.h"
+#include "assets/radar_maps.h"
 #include "game/world_sim.h"
 #include "render/vk_context.h"
+#include "render/vk_frontend.h"
+#include "render/vk_hud.h"
 #include "render/vk_world_renderer.h"
 
 #include <cstdint>
@@ -52,14 +55,20 @@ public:
     bool init(VkContext& vk_ctx);
     bool poll_events();
 
-    // Sync OpenXR controller actions -> PlayerInput (left stick move, right stick snap turn, grip sprint).
-    void poll_input(PlayerInput& out);
+    // Sync OpenXR controller actions + 6DoF hand aim ray -> PlayerInput.
+    void poll_input(PlayerInput& out, const WorldSim* sim = nullptr);
 
-    // Render one stereoscopic 6DoF VR frame of the 3D overworld (or diagnostic clear if world not loaded).
+    // Render one stereoscopic 6DoF VR frame of the 3D overworld (or floating VR theater for front-end/films/DOAsys).
     bool render_world_frame(VkContext& vk_ctx,
                             VkWorldRenderer* renderer,
+                            VkHud* hud,
+                            VkFrontend* frontend,
+                            const GameShell* shell,
+                            const CinepakPlayer* film,
+                            const DoasysEngine* doasys,
                             const WorldB3D* world,
                             const FloorAssets* floor,
+                            const RadarMaps* radar,
                             const WorldSim* sim,
                             float alpha,
                             float time_sec);
@@ -76,6 +85,8 @@ private:
     bool create_vulkan_and_session(VkContext& vk_ctx);
     bool create_swapchains(VkContext& vk_ctx);
     bool create_actions();
+    void locate_hand_poses(XrTime display_time, const glm::vec3& rig_pos, const glm::quat& rig_rot,
+                           VrHandVisual& out_hands);
 
 #ifdef __ANDROID__
     JavaVM* android_vm_ = nullptr;
@@ -96,7 +107,23 @@ private:
     XrAction turn_action_ = XR_NULL_HANDLE;
     XrAction sprint_action_ = XR_NULL_HANDLE;
     XrAction fire_action_ = XR_NULL_HANDLE;
+    XrAction cycle_weapon_action_ = XR_NULL_HANDLE;
+    XrAction toggle_map_action_ = XR_NULL_HANDLE;
+    XrAction pause_action_ = XR_NULL_HANDLE;
+    XrAction right_aim_pose_action_ = XR_NULL_HANDLE;
+    XrAction left_aim_pose_action_ = XR_NULL_HANDLE;
+    XrSpace right_aim_space_ = XR_NULL_HANDLE;
+    XrSpace left_aim_space_ = XR_NULL_HANDLE;
+
     bool snap_turn_latched_ = false;
+    bool menu_vert_latched_ = false;
+    bool prev_fire_ = false;
+    bool prev_cycle_ = false;
+    bool prev_map_ = false;
+    bool prev_pause_ = false;
+
+    XrTime last_display_time_ = 0;
+    VrHandVisual last_hands_{};
 
     std::vector<XrViewConfigurationView> config_views_;
     std::vector<XrSwapchainData> swapchains_;

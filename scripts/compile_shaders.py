@@ -9,6 +9,10 @@ ROOT = os.path.normpath(os.path.join(os.path.dirname(__file__), '..'))
 SHADERS = [
     ('kWorldVertSpv', os.path.join(ROOT, 'shaders', 'world.vert')),
     ('kWorldFragSpv', os.path.join(ROOT, 'shaders', 'world.frag')),
+    ('kFxVertSpv', os.path.join(ROOT, 'shaders', 'fx.vert')),
+    ('kFxFragSpv', os.path.join(ROOT, 'shaders', 'fx.frag')),
+    ('kHudVertSpv', os.path.join(ROOT, 'shaders', 'hud.vert')),
+    ('kHudFragSpv', os.path.join(ROOT, 'shaders', 'hud.frag')),
 ]
 OUT_HEADER = os.path.join(ROOT, 'src', 'render', 'shaders_spv.h')
 

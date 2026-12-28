@@ -77,15 +77,25 @@ endif()
 # 4. Core Native Engine Library (shared across Linux, Windows, Quest 3, Steam Frame)
 # ---------------------------------------------------------------------------
 set(IM_CORE_SOURCES
+    src/core/localization.cpp
     src/assets/opera_vfs.cpp
     src/assets/b3d_loader.cpp
     src/assets/cel_assets.cpp
+    src/assets/font_loader.cpp
     src/assets/radar_maps.cpp
+    src/audio/audio_engine.cpp
+    src/media/cinepak_player.cpp
+    src/game/save_state.cpp
+    src/game/combat.cpp
+    src/game/shell.cpp
+    src/game/doasys.cpp
     src/game/world_sim.cpp
     src/game/overworld_app.cpp
     src/render/texture_atlas.cpp
     src/render/vk_context.cpp
     src/render/vk_world_renderer.cpp
+    src/render/vk_hud.cpp
+    src/render/vk_frontend.cpp
 )
 if(IM_ENABLE_VR)
     list(APPEND IM_CORE_SOURCES src/xr/xr_context.cpp)
@@ -127,6 +137,7 @@ if(ANDROID)
         immercenary_core
         native_app_glue
         android
+        aaudio
         log
     )
 else()
@@ -159,6 +170,9 @@ else()
         message(FATAL_ERROR "SDL3 not found and IM_USE_FETCHCONTENT is OFF")
     endif()
 
+    target_compile_definitions(immercenary_core PUBLIC IM_HAS_SDL3_AUDIO=1)
+    target_link_libraries(immercenary_core PUBLIC ${IM_SDL3_TARGET})
+
     add_executable(immercenary
         src/platform/main_desktop.cpp
     )
@@ -171,6 +185,20 @@ else()
         tests/phase1_tests.cpp
     )
     target_link_libraries(immercenary_tests PRIVATE
+        immercenary_core
+    )
+
+    add_executable(immercenary_phase2_tests
+        tests/phase2_tests.cpp
+    )
+    target_link_libraries(immercenary_phase2_tests PRIVATE
+        immercenary_core
+    )
+
+    add_executable(immercenary_phase3_tests
+        tests/phase3_tests.cpp
+    )
+    target_link_libraries(immercenary_phase3_tests PRIVATE
         immercenary_core
     )
 endif()

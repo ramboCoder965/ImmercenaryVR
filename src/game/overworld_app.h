@@ -4,22 +4,47 @@
 #include "assets/cel_assets.h"
 #include "assets/opera_vfs.h"
 #include "assets/radar_maps.h"
+#include "audio/audio_engine.h"
+#include "game/doasys.h"
+#include "game/shell.h"
 #include "game/world_sim.h"
+#include "media/cinepak_player.h"
 #include "render/vk_context.h"
+#include "render/vk_frontend.h"
+#include "render/vk_hud.h"
 #include "render/vk_world_renderer.h"
+
+#include <string>
 
 namespace im {
 
-// Shared Phase 1 overworld controller: loads all disc assets natively, steps fixed-60 Hz simulation,
-// and drives the Vulkan 3D renderer for Desktop Flatscreen, PCVR, Quest 3, and Steam Frame.
+struct FrontendInput {
+    bool up = false;
+    bool down = false;
+    bool confirm = false;
+    bool back = false;
+    bool next_page = false;
+    bool watch_intro = false;
+    int quick_num = -1;  // 1, 2, 3 for DOAsys speaker quick-select
+};
+
+// Shared Immercenary native engine controller: owns disc assets, Shell state machine,
+// Front-End UI & Cinepak Theater, DOAsys Spire + Lip-Sync, 44.1 kHz Audio Engine,
+// fixed-60 Hz Overworld simulation + combat, and Vulkan World/HUD/Frontend renderers.
 class OverworldApp {
 public:
-    bool load_assets(const OperaVfs& vfs);
+    bool load_assets(const OperaVfs& vfs, bool start_in_overworld = true);
     bool init_gpu(VkContext& vk);
     void shutdown_gpu(VkContext& vk);
 
-    // Advance fixed-60 Hz simulation by dt_sec and return interpolation alpha in [0, 1].
-    float update(float dt_sec, const PlayerInput& input);
+    // Advance active mode (TitleMenu / FilmTheater / Overworld / DoasysSpire / StatsScreen).
+    // Returns overworld interpolation alpha in [0, 1].
+    float update(float dt_sec, const PlayerInput& input, const FrontendInput& fe_in = {});
+
+    // Explicit transitions
+    void start_new_jump(int mode = 0, bool play_opening_film = false);
+    void enter_doasys_spire();
+    void play_film(const std::string& vfs_path, int64_t seek_marker, ShellMode return_mode);
 
     bool is_assets_loaded() const { return assets_loaded_; }
     bool is_gpu_ready() const { return gpu_ready_; }
@@ -31,9 +56,23 @@ public:
     RadarMaps& radar() { return radar_; }
     const WorldSim& sim() const { return sim_; }
     WorldSim& sim() { return sim_; }
+    const GameShell& shell() const { return shell_; }
+    GameShell& shell() { return shell_; }
+    const DoasysEngine& doasys() const { return doasys_; }
+    DoasysEngine& doasys() { return doasys_; }
+    const CinepakPlayer& film() const { return film_; }
+    CinepakPlayer& film() { return film_; }
+    AudioEngine& audio() { return audio_; }
     VkWorldRenderer& renderer() { return renderer_; }
+    VkHud& hud() { return hud_; }
+    const VkHud& hud() const { return hud_; }
+    VkFrontend& frontend() { return frontend_; }
 
 private:
+    void handle_frontend_input(const FrontendInput& fe);
+    void update_ambient_audio();
+
+    const OperaVfs* vfs_ = nullptr;
     WorldB3D world_;
     MoversB3D movers_b3d_;
     WorldCelBank cel_bank_;
@@ -41,8 +80,16 @@ private:
     OverworldSprites sprites_;
     RadarMaps radar_;
     WorldSim sim_;
-    VkWorldRenderer renderer_;
+    GameShell shell_;
+    DoasysEngine doasys_;
+    CinepakPlayer film_;
+    AudioEngine audio_;
 
+    VkWorldRenderer renderer_;
+    VkHud hud_;
+    VkFrontend frontend_;
+
+    ShellMode film_return_mode_ = ShellMode::TitleMenu;
     double sim_accum_ = 0.0;
     bool assets_loaded_ = false;
     bool gpu_ready_ = false;

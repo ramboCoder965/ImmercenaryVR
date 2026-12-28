@@ -3,6 +3,9 @@
 #include "assets/b3d_loader.h"
 #include "assets/cel_assets.h"
 #include "assets/radar_maps.h"
+#include "audio/audio_engine.h"
+#include "game/combat.h"
+#include "game/save_state.h"
 
 #include <array>
 #include <cstdint>
@@ -17,6 +20,29 @@ struct PlayerInput {
     float snap_yaw_deg = 0.0f;  // instant snap turn delta (degrees, consumed once)
     bool sprint = false;
     bool authentic_momentum = false;
+
+    // Phase 2 combat & HUD controls
+    bool fire = false;
+    bool fire_pressed = false;
+    bool cycle_weapon_next = false;
+    bool cycle_weapon_prev = false;
+    int select_slot = -1;       // 0, 1, 2 to switch active HUD slot, or -1
+    bool toggle_map = false;
+    bool toggle_pause = false;
+
+    // Pause menu navigation (when paused)
+    bool menu_up = false;
+    bool menu_down = false;
+    bool menu_select = false;
+
+    // Optional 6DoF VR hand aim ray in Immercenary world coordinates (x=East, y=North, z=Up)
+    bool use_aim_ray = false;
+    float aim_origin_wx = 0.0f;
+    float aim_origin_wy = 0.0f;
+    float aim_origin_wz = 5.0f;
+    float aim_dir_wx = 0.0f;
+    float aim_dir_wy = 1.0f;
+    float aim_dir_wz = 0.0f;
 };
 
 struct MoverState {
@@ -41,6 +67,18 @@ struct MoverState {
     float width = 6.0f;
     float height = 14.0f;
     float ground_offset = 0.0f;
+
+    // Phase 2 combat state
+    int rank = 255;
+    bool crashed = false;
+    bool huffman_available = false;
+    uint64_t huffman_expire_tick = 0;
+    bool stunned = false;            // STUNYA (0x40)
+    bool frozen = false;             // ICE / OFA (0x04000000)
+    uint64_t status_until_tick = 0;
+    bool alarmed = false;            // hostile to player
+    uint64_t next_shoot_tick = 0;
+    int goner_doa_kind = 1;          // 1=A, 2=O, 3=D bonus on Goner Huffman
 };
 
 struct CrowdCenter {
@@ -48,9 +86,11 @@ struct CrowdCenter {
     int32_t target_x = 0, target_y = 0;
     int retarget_at = 0;
     int want = 8;
+    bool alarmed = false;
+    uint64_t alarm_until_tick = 0;
 };
 
-// Fixed 60 Hz deterministic overworld simulation (player, MapProbe collision, lake, DOA field, movers).
+// Fixed 60 Hz deterministic overworld simulation (player, MapProbe collision, lake, DOA field, movers, combat).
 class WorldSim {
 public:
     static constexpr float kTickHz = 59.94f;
@@ -58,7 +98,7 @@ public:
     static constexpr float kWorldToMeters = 0.28f;  // 6.0 world eye height -> ~1.68 m
 
     void init(const WorldB3D& world, const MoversB3D& movers_b3d,
-              const FloorAssets& floor, RadarMaps& radar, uint32_t seed = 1);
+              const FloorAssets& floor, RadarMaps& radar, uint32_t seed = 1, int game_mode = 0);
 
     // Step simulation by one 60 Hz tick.
     void step_tick(const PlayerInput& input, const FloorAssets& floor, RadarMaps& radar);
@@ -70,8 +110,13 @@ public:
     float interp_x(float alpha) const { return prev_x_ + (x_ - prev_x_) * alpha; }
     float interp_y(float alpha) const { return prev_y_ + (y_ - prev_y_) * alpha; }
     float interp_eye_z(float alpha) const { return prev_eye_z_ + (eye_z_ - prev_eye_z_) * alpha; }
+    float player_x() const { return x_; }
+    float player_y() const { return y_; }
+    float player_eye_z() const { return eye_z_; }
     float yaw_deg() const { return yaw_deg_; }  // 0=+X (East), 90=+Y (North), CCW
     void set_yaw_deg(float deg);
+    void teleport_player(float wx, float wy, float yaw_deg);
+    void apply_player_impulse(float dx, float dy, const RadarMaps& radar);
 
     int lake_phase() const { return lake_phase_; }
     int city_power_level() const { return city_power_level_; }
@@ -79,8 +124,38 @@ public:
     uint64_t tick_count() const { return tick_; }
     double sim_time_sec() const { return static_cast<double>(tick_) / static_cast<double>(kTickHz); }
 
+    // Phase 2 SaveState, Combat, Weapon & HUD state
+    const SaveState& save() const { return save_; }
+    SaveState& save() { return save_; }
+    const CombatSystem& combat() const { return combat_; }
+    CombatSystem& combat() { return combat_; }
+    int active_weapon_slot() const { return active_slot_; }
+    int active_weapon_id() const { return save_.slot_weapon(active_slot_); }
+    void set_active_weapon_slot(int slot);
+    void cycle_active_weapon(int dir);
+
+    bool map_large_mode() const { return map_large_mode_; }
+    void toggle_map_mode() { map_large_mode_ = !map_large_mode_; }
+    bool is_paused() const { return paused_; }
+    void set_paused(bool p) { paused_ = p; }
+    int pause_cursor() const { return pause_cursor_; }
+    bool is_game_over() const { return game_over_; }
+    bool return_to_lab_requested() const { return return_to_lab_; }
+    void clear_transition_flags() { game_over_ = false; return_to_lab_ = false; }
+
+    void set_audio(AudioEngine* audio) { audio_ = audio; }
+    AudioEngine* audio() const { return audio_; }
+
     const std::vector<MoverState>& movers() const { return movers_; }
+    std::vector<MoverState>& movers() { return movers_; }
+    std::array<CrowdCenter, 4>& crowds() { return crowds_; }
+    const std::array<CrowdCenter, 4>& crowds() const { return crowds_; }
     const std::array<uint16_t, 256>& doa_field() const { return doa_field_; }
+    Rand3DO& rng() { return rng_; }
+    const MoversB3D* movers_b3d() const { return movers_b3d_; }
+
+    // Spawn a replacement mover after one crashes (CrashMover 0x00b4d8)
+    void spawn_replacement_mover(int cid, const RadarMaps& radar);
 
     // Exact 3DO octant arctangent (0x0184b4) returning -128..128 for a full turn of 256.
     static int atan2_3do(int dx, int dy);
@@ -88,13 +163,15 @@ public:
 private:
     void seed_doa_field();
     void spawn_initial_movers(const MoversB3D& movers_b3d, RadarMaps& radar);
-    bool find_open_spot(int anchor_x, int anchor_y, int spread, RadarMaps& radar, int& out_x, int& out_y);
-    void step_mover(MoverState& m, const FloorAssets& floor, RadarMaps& radar);
+    bool find_open_spot(int anchor_x, int anchor_y, int spread, const RadarMaps& radar, int& out_x, int& out_y);
+    void step_mover(MoverState& m, const FloorAssets& floor, const RadarMaps& radar);
     void set_mover_heading(MoverState& m, int32_t h_f16);
     void update_mover_velocity(MoverState& m);
+    void handle_pause_input(const PlayerInput& input);
 
     int32_t min_x_ = -1948, max_x_ = 2146;
     int32_t min_y_ = -1483, max_y_ = 2611;
+    int game_mode_ = 0;
 
     // Player pose in world units (x=East, y=North, z=Up)
     float x_ = 0.0f, y_ = -200.0f;
@@ -107,10 +184,6 @@ private:
     int hold_ticks_ = 0;
     float bob_phase_ = 0.0f;
 
-    // Stats (NewGame: 8.0, 8.0, 12.0)
-    float agility_ = 12.0f;
-    float agility_max_ = 12.0f;
-
     // Environment
     uint64_t tick_ = 0;
     int lake_timer_ = 0;
@@ -118,7 +191,20 @@ private:
     int city_power_level_ = 7;
     float draw_distance_ = 250.0f;
 
+    // Phase 2 live game state
+    SaveState save_{};
+    CombatSystem combat_{};
+    int active_slot_ = 2;       // HUD slot 3 (default Laser = 13)
+    bool map_large_mode_ = false;
+    bool paused_ = false;
+    int pause_cursor_ = 0;      // 0..3 matching DrawPauseRow (0x024adc)
+    bool game_over_ = false;
+    bool return_to_lab_ = false;
+    int shape_cache_[2] = {0, 1};
+
     Rand3DO rng_{1};
+    const MoversB3D* movers_b3d_ = nullptr;
+    AudioEngine* audio_ = nullptr;
     std::array<uint16_t, 256> doa_field_{};
     std::array<CrowdCenter, 4> crowds_{};
     std::vector<MoverState> movers_;

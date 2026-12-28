@@ -14,6 +14,7 @@
   - Use `3dokit`'s Python/ARM60/recomp tools strictly as a **dev-time disassembly & verification oracle**.
 - **No copyrighted game assets or console BIOS files in git** (all kept under gitignored `build/` or external `Original Media/` / `BIOS/`).
 - **Do not modify files outside `/mnt/guru/Modern/Immercenary3d`**.
+- **Optional Japanese-to-English language selection**: Keep UI/dialogue strings routed through `Localization` (`src/core/localization.{h,cpp}`) so any Japanese disc text can be translated to English via an optional language setting.
 - **Leave Quest 3 headset testing for later** unless the user asks (build & verify APK via Gradle; `adb` saw Quest 3 `2G97C5ZH3G00S2` earlier).
 
 ---
@@ -73,32 +74,69 @@
   - `./build/linux-x64/immercenary --smoke-load` — **Passed**!
   - `platforms/android`: `./gradlew assembleDebug` — **BUILD SUCCESSFUL** (`app-debug.apk`, 1.4 MB).
 
+### Phase 2 — COMPLETE
+- **Full 512-byte `SaveState` & Game Progression (`src/game/save_state.{h,cpp}`)**:
+  - Bit-exact big-endian 512-byte serialization matching `docs/18-the-save-game.md` (`+0x00`..`+0x1ff`), `NewGame` (`0x01c5b0`), `EnterPerfect` (`0x01c45c`), `GameTick` (`0x01c764` Agility drain/refill), 5-tier rank bitmaps (`AllocRank` `0x00aee4`, `MarkRankInUse` `0x00b278`, `ClearRankInUse` `0x00b3a8`), `PlayerTier` (`0x008dc4`), `RithmShapeCache` (`0x009138`), 64 pickup slots, 12 ammo counts, exact 16×3 Huffman reward table (`0x00ce94`), and shell end-of-jump folding (`fold_end_of_jump`).
+- **Overworld Combat, 64-Slot Projectiles & All 12 Weapons (`src/game/combat.{h,cpp}`)**:
+  - Ported `FireShot` (`0x0295fc`), `fn_029574`, `SpawnShot` (`0x0447fc`), `ResolveHit` (`0x00bff0`), `CrashMover` (`0x00b4d8`), `CreditCrash` (`0x00211c`), `Huffman` (`0x00cb58`), `PickUpWeapon` (`0x043d0c`), `ScrambleMover` (`0x04603c`), and `MoverShoot` / `CrowdAim` (`0x006128`, `0x006ac8`).
+  - All 12 ammo algorithms + standard laser implemented: `BOOMERANG`, `HEX`, `NUKE`, `STUNYA`, `PUSHYA`, `ICE`, `OFA`, `SWITCHYA`, `ANNABALLS`, `ASHFLAY`, `CHAFF`, `PEMS`.
+  - Alpha-blended 3D FX pass (`shaders/fx.{vert,frag}`) in `VkWorldRenderer`: volumetric energy bolts/beams, expanding AoE explosions, rotating Huffman static drops, and world weapon pickup beacons.
+- **6DoF VR Hand Aiming & Diegetic Cyber-Arm (`src/xr/xr_context.*`, `src/render/vk_world_renderer.*`)**:
+  - Added `/user/hand/right/input/aim/pose` & `/user/hand/left/input/aim/pose` OpenXR pose actions & spaces, weapon cycle (`A`), map toggle (`B`), pause (`Menu`), stylized 3D cyber-arm/emitter + aiming laser on the dominant hand feeding its 3D aim ray into `FireShot`.
+- **Native 3DO Font Loader, 2D HUD & Diegetic VR Wrist Radar (`src/assets/font_loader.*`, `src/render/vk_hud.*`, `shaders/hud.{vert,frag}`)**:
+  - Full C++20 decoder for all 10 retail 3-bit anti-aliased `.font` files (851/851 glyphs verified exact byte-for-byte) + decoded `AllWeaponIcons` CEL art.
+  - D/O/A bars, rank/tier, 3 weapon slots with icons/ammo, rotating `NearHUD.Maps` + `FarHUD.Maps` radar with live mover/Huffman/pickup blips, warning/info banners, and 4-row Pause Menu (`DrawPauseRow` `0x024adc`) rendered as a 2D overlay on desktop and as a **diegetic 3D off-hand wrist display** (+ floating pause visor) in VR.
+- **Verified**:
+  - `cmake --preset linux-x64 && cmake --build --preset linux-x64` — clean!
+  - `./build/linux-x64/immercenary_tests` — **ALL PHASE 1 CHECKS PASSED**!
+  - `./build/linux-x64/immercenary_phase2_tests` — **ALL PHASE 2 CHECKS PASSED**!
+  - `./build/linux-x64/immercenary --smoke-load` — **Passed**!
+  - `platforms/android`: `./gradlew assembleDebug` — **BUILD SUCCESSFUL** (`app-debug.apk`, 1.5 MB).
+
+### Phase 3 — COMPLETE
+- **Optional Localization & Shell State Machine (`src/core/localization.{h,cpp}`, `src/game/shell.{h,cpp}`)**:
+  - `Localization` registry with `Original` / `English` language toggle exposed on the main menu (ready for optional Japanese-to-English translation).
+  - Native `GameShell` porting `launchme` jump bookkeeping (`begin_jump` / `end_jump`), 40-entry film table, exact 18-arm + random-pool Interlude Chooser (`0x12a0`), Effectiveness formula (`0x1c20`), and 8-slot save/load browser (`Immerce  %d (%d)`).
+- **Native 44.1 kHz Audio Engine (`src/audio/audio_engine.{h,cpp}`)**:
+  - Native FORM AIFF/AIFC (8-bit, 16-bit BE PCM, SDX2 via `tdk_sdx2`) decoder loading all 20 overworld SFX clips + streaming `Menu.music`/`Intro.music`, 3D spatialized SFX with VR ITD cues, synchronized film/speech PCM FIFO, and 3 procedural Spire Synths (`GoodSpire`, `BadSpire`, `HealingSpire`), backed by SDL3 AudioStream on Linux/Windows and low-latency AAudio on Android/Quest 3.
+- **Cinepak DataStream Player & VR Theater (`src/media/cinepak_player.{h,cpp}`, `src/render/vk_frontend.{h,cpp}`)**:
+  - Powered by `3dokit`'s `tdk_stream.c` with Immercenary's exact 3DO ordered RGB555 dither table (plus clean truecolor option), `DACQ`/`MTBL` marker seeking for `*Files` containers & `SpeechStream`, and floating 2.4 m × 1.8 m 6DoF VR Theater Screen / 4:3 desktop presentation.
+- **DOAsys Spire & Lip-Sync Engine (`src/game/doasys.{h,cpp}`)**:
+  - Parses all 323 letter-to-sound rules, 44-entry mouth table, and 22×50 DOA answer table straight from `Perfect/DOASys/SpeechSubroutine` via `OperaVfs`, plus all 7 `All<Name>Marks` files (331 lines, 3,794 timed words) and `All<Name>Speech.aanim` face animations.
+  - Implements `LoadDOAsys` (`0x00d754`), Raven interlude-35 override (`interludes[35] == 1 -> cid 15`), Medusa mask-out (`id 6`), `+0.25` D/O/A spire healing, real-time phoneme lip-sync + `SpeechStream` 22 kHz SDX2 audio, and boss `*Files` video playback.
+- **Front-End UI Screens (`src/render/vk_frontend.*`)**:
+  - Renders `TitleScreen.3cel` + Main Menu, 8-slot Save/Load browser, Stats Pages 1 & 2 (`StatsPage1.cel`, `StatsPage2.cel`, `AllWeaponIcons`, `AllBWWeaponIcons`, `LostWeapon.cel`), Cinepak Theater, and DOAsys Talking-Head console.
+- **Verified**:
+  - `cmake --preset linux-x64 && cmake --build --preset linux-x64` — clean!
+  - `./build/linux-x64/immercenary_tests` — **ALL PHASE 1 CHECKS PASSED**!
+  - `./build/linux-x64/immercenary_phase2_tests` — **ALL PHASE 2 CHECKS PASSED**!
+  - `./build/linux-x64/immercenary_phase3_tests` — **ALL PHASE 3 CHECKS PASSED**!
+  - `./build/linux-x64/immercenary --smoke-load` — **Passed**!
+  - `platforms/android`: `./gradlew assembleDebug` — **BUILD SUCCESSFUL** (`app-debug.apk`, 1.6 MB).
+
 ---
 
-## 4. Next Up: Phase 2 (Start Here After Clear!)
+## 4. Next Up: Phase 4 (Start Here After Clear!)
 
-**Goal**: Decompile and implement overworld **combat, all 12 weapons, projectiles, HUD, 6DoF VR hand aiming, and diegetic wrist radar**.
+**Goal**: All 9 Boss Encounters (`RunEncounter` `0x03c9ac` in `p`) + Final Encounter (`p1e`, Perfect One AI & 3 endings).
 
-### Concrete Phase 2 Tasks (Reference `build/decomp-c/p/all_functions.c`)
-1. **Full 512-byte `SaveState` & Game Progression (`src/game/save_state.{h,cpp}`)**:
-   - Port `docs/18-the-save-game.md` / `tools/savegame.py`: D/O/A current & earned (capped 128.0), Agility drain & refill (`GameTick` `0x01c764`), rank ladder & crashed/in-use bitmaps (`AllocRank` `0x00aee4`, `PlayerTier` `0x008dc4`), 64 pickup slots, 12 weapon ammo counts, state word (`+0x8c`), `RithmShapeCache` (`0x009138`).
-2. **Combat, Projectiles & All 12 Weapons (`src/game/combat.{h,cpp}`)**:
-   - Read decompiled C in `build/decomp-c/p/all_functions.c` for:
-     - `FireShot` (`0x0295fc`), `SpawnShot` (`0x0447fc`), projectile array (`0x08a1ec`, 64 × 92-byte slots), projectile update/collision & `DrawTo` beam geometry.
-     - All 12 ammo algorithms (`BOOMERANG`, `HEX`, `NUKE`, `STUNYA`, `PUSHYA`, `ICE`, `OFA`, `SWITCHYA`, `ANNABALLS`, `ASHFLAY`, `CHAFF`, `PEMS`) + default shot & `ScrambleMover` (`0x04603c`).
-     - `ResolveHit` (`0x00bff0`), `CrashMover` (`0x00b4d8`), `CreditCrash` (`0x00211c`), `Huffman` (`0x00cb58`), `PickUpWeapon` (`0x043d0c`), and `MoverShoot` (`0x006128`) / `CrowdAim` (`0x006ac8`) alarm logic.
-   - Render 3D glowing energy bolts/beams/explosions & Huffman static pickups in `VkWorldRenderer`.
-3. **6DoF VR Hand Aiming (`src/xr/xr_context.*`)**:
-   - Add `/user/hand/right/input/aim/pose` & `/user/hand/left/input/aim/pose` OpenXR pose actions + action spaces, weapon cycle action (`A`/grip), map toggle (`B`/left trigger), pause (`X`/`Menu`).
-   - Render a stylized 3D cyber-arm/emitter + aiming laser on the dominant hand and pass its 3D aim ray into `FireShot`.
-4. **Native Font Loader, 2D HUD & Diegetic VR Wrist Radar (`src/assets/font_loader.*`, `src/render/vk_hud.*`)**:
-   - Port the 10 anti-aliased 3-bit `.font` files (`tools/font.py`, `docs/11-fonts.md`).
-   - Render D/O/A bars, rank, weapon slots/ammo, rotating near+far radar (`NearHUD.Maps` + `FarHUD.Maps`), warning banners, and Pause Menu (`DrawPauseRow` `0x024adc`) as a 2D overlay on desktop and as a **diegetic off-hand wrist display** (plus optional floating visor HUD) in VR.
-5. **Verification**: Add `tests/phase2_tests.cpp` verifying combat damage, rank promotion, Huffman collection, weapon pickups, and full Linux + Quest 3 APK builds.
+### Concrete Phase 4 Tasks (Reference `build/decomp-c/p/all_functions.c`, `build/decomp-c/p1e/all_functions.c`, `docs/20-p1e-the-final-encounter.md`, `docs/13-hud-maps.md`)
+1. **Encounter Territory Detection & `NoEncounter*HUD.Maps` Switching (`src/assets/radar_maps.*`)**:
+   - Port `0x01ec44` territory lookup: load `NoEncounterNearHUD.Maps` / `NoEncounterFarHUD.Maps` alongside `NearHUD.Maps` / `FarHUD.Maps`, and pick per-cell tiles based on lieutenant alive bits 3..10 in `SaveState::flags` (Medusa, Tesla, Balkan, Silva, Fly, Riberto, Chameleon, Chance) so cleared territories lose their encounter sites (`3 -> 1`, Silva `3 -> 0`)!
+   - Trigger boss encounters when walking onto a `PR_ENCOUNTER` (`3`) tile inside an active lieutenant's patrol territory (or entering Loki's arena / Silva's overworld ambush).
+2. **All 9 Lieutenant Boss Encounters (`src/game/encounters.{h,cpp}`)**:
+   - Load each lieutenant's arena `.B3D` + `.CELS` (`Perfect/Medusa/*`, `Tesla/*`, `Balkan/*`, `Fly/*`, `Riberto/*`, `Chameleon/*`, `Chance/*`, `Loki/*`) + Silva's overworld encounter (`cid 9`).
+   - Decompile & port `RunEncounter` (`0x03c9ac`) and each boss's combat/gimmick behavior from `build/decomp-c/p/all_functions.c` (e.g. Medusa doors/ice trail, Tesla sparks/power plant, Balkan bounce/shield, Silva overworld chase, Fly aerial offset +4.0, Riberto, Chameleon stealth, Chance, Loki).
+   - On lieutenant defeat: clear bit `cid - 3` in `SaveState::flags`, award boss rank & Huffman static, play victory feedback, and return to overworld with territory cleared!
+3. **Final Encounter (`p1e`) — Perfect One AI & 3 Endings (`src/game/final_encounter.{h,cpp}`)**:
+   - Reference `docs/20-p1e-the-final-encounter.md` and `build/decomp-c/p1e/all_functions.c`.
+   - Load `P1E` world/arena geometry + `P1ENearHUD.Maps` / `P1EFarHUD.Maps`.
+   - Implement Perfect One AI (forms: `PerfectMale` 16 -> ending 0, `PerfectFemale` 17 -> ending 1, `PerfectRobot` 18 -> ending 2), Raven/final phase mechanics, and victory trigger setting `SaveState::set_ending_id(0|1|2)` -> playing `P1MaleDeath.strm` / `P1FemaleDeath.strm` / `P1RobotDeath.strm` + `GameWin.strm` in `CinepakPlayer` VR Theater!
+4. **Renderer & Shell Integration**:
+   - Support hot-swapping active arena `WorldB3D` + `WorldCelBank` into `VkWorldRenderer` when transitioning Overworld ↔ Boss Encounter ↔ Final Encounter (`p1e`) without leaking Vulkan resources.
+5. **Verification**: Add `tests/phase4_tests.cpp` verifying all 9 lieutenant encounter arenas & flags clearing, `NoEncounter` map switching, `p1e` Perfect One defeat & all 3 endings, plus full Linux + Quest 3 APK builds.
 
-### Remaining Roadmap After Phase 2
-- **Phase 3**: Shell (`launchme`), Front End (`CinepakSubroutine` menus/stats/interludes/Cinepak VR theater quad via `tdk_stream.c`), DOAsys Spire & Lip-Sync (`SpeechSubroutine`), Native 44.1 kHz Audio Engine (SDL3/Oboe + AIFF + SDX2 + 3 native spire synths + optional 3D HRTF).
-- **Phase 4**: All 9 Boss Encounters (`RunEncounter` `0x03c9ac`) + Final Encounter (`p1e`, Perfect One AI & 3 endings).
+### Remaining Roadmap After Phase 4
 - **Phase 5**: Steam Frame native Linux ARM64 cross-build (`XR_FB_foveation` + `XR_EXT_eye_gaze_interaction` + Roy controllers), Windows x64 build verification, performance tuning, and packaging.
 
 ---
@@ -106,9 +144,11 @@
 ## 5. Quick Build Commands
 
 ```sh
-# Linux x64 build + unit tests + smoke test
+# Linux x64 build + all unit tests + smoke test
 cmake --preset linux-x64 && cmake --build --preset linux-x64
 ./build/linux-x64/immercenary_tests
+./build/linux-x64/immercenary_phase2_tests
+./build/linux-x64/immercenary_phase3_tests
 ./build/linux-x64/immercenary --smoke-load
 
 # Recompile GLSL shaders if edited

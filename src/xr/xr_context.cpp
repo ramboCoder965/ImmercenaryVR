@@ -33,7 +33,6 @@ glm::mat4 xr_fov_to_vulkan_proj(const XrFovf& fov, float near_z, float far_z) {
     glm::mat4 m(0.0f);
     m[0][0] = 2.0f / tan_w;
     m[2][0] = (tan_r + tan_l) / tan_w;
-    // Flip Y for Vulkan clip space (top = -1, bottom = +1)
     m[1][1] = -2.0f / tan_h;
     m[2][1] = -(tan_u + tan_d) / tan_h;
     m[2][2] = -far_z / (far_z - near_z);
@@ -119,9 +118,9 @@ bool XrContext::create_instance() {
     }
 #endif
     std::strncpy(ici.applicationInfo.applicationName, "ImmercenaryVR", XR_MAX_APPLICATION_NAME_SIZE - 1);
-    ici.applicationInfo.applicationVersion = 1;
+    ici.applicationInfo.applicationVersion = 2;
     std::strncpy(ici.applicationInfo.engineName, "ImmercenaryDecomp", XR_MAX_ENGINE_NAME_SIZE - 1);
-    ici.applicationInfo.engineVersion = 1;
+    ici.applicationInfo.engineVersion = 2;
     ici.applicationInfo.apiVersion = XR_API_VERSION_1_0;
     ici.enabledExtensionCount = static_cast<uint32_t>(enabled_exts.size());
     ici.enabledExtensionNames = enabled_exts.data();
@@ -158,9 +157,9 @@ bool XrContext::create_vulkan_and_session(VkContext& vk_ctx) {
     VkApplicationInfo app_info{};
     app_info.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     app_info.pApplicationName = "ImmercenaryVR";
-    app_info.applicationVersion = VK_MAKE_VERSION(0, 1, 0);
+    app_info.applicationVersion = VK_MAKE_VERSION(0, 2, 0);
     app_info.pEngineName = "ImmercenaryDecomp";
-    app_info.engineVersion = VK_MAKE_VERSION(0, 1, 0);
+    app_info.engineVersion = VK_MAKE_VERSION(0, 2, 0);
     app_info.apiVersion = VK_API_VERSION_1_1;
 
     VkInstanceCreateInfo vk_ici{};
@@ -350,6 +349,11 @@ bool XrContext::create_actions() {
     if (!mk_action("turn", "Turn", XR_ACTION_TYPE_VECTOR2F_INPUT, turn_action_)) return false;
     if (!mk_action("sprint", "Sprint", XR_ACTION_TYPE_FLOAT_INPUT, sprint_action_)) return false;
     if (!mk_action("fire", "Fire", XR_ACTION_TYPE_FLOAT_INPUT, fire_action_)) return false;
+    if (!mk_action("cycle_weapon", "Cycle Weapon", XR_ACTION_TYPE_BOOLEAN_INPUT, cycle_weapon_action_)) return false;
+    if (!mk_action("toggle_map", "Toggle Map", XR_ACTION_TYPE_BOOLEAN_INPUT, toggle_map_action_)) return false;
+    if (!mk_action("pause", "Pause", XR_ACTION_TYPE_BOOLEAN_INPUT, pause_action_)) return false;
+    if (!mk_action("right_aim_pose", "Right Hand Aim", XR_ACTION_TYPE_POSE_INPUT, right_aim_pose_action_)) return false;
+    if (!mk_action("left_aim_pose", "Left Hand Aim", XR_ACTION_TYPE_POSE_INPUT, left_aim_pose_action_)) return false;
 
     auto to_path = [&](const char* s) {
         XrPath p = XR_NULL_PATH;
@@ -370,21 +374,41 @@ bool XrContext::create_actions() {
         xrSuggestInteractionProfileBindings(instance_, &sb);
     };
 
-    // Meta Quest 3 (Oculus Touch)
+    // Meta Quest 3 (Oculus Touch) — full 6DoF hand aiming + combat + HUD actions
     suggest("/interaction_profiles/oculus/touch_controller", {
-        {move_action_,   "/user/hand/left/input/thumbstick"},
-        {turn_action_,   "/user/hand/right/input/thumbstick"},
-        {sprint_action_, "/user/hand/left/input/squeeze/value"},
-        {fire_action_,   "/user/hand/right/input/trigger/value"},
+        {move_action_,           "/user/hand/left/input/thumbstick"},
+        {turn_action_,           "/user/hand/right/input/thumbstick"},
+        {sprint_action_,         "/user/hand/left/input/squeeze/value"},
+        {fire_action_,           "/user/hand/right/input/trigger/value"},
+        {cycle_weapon_action_,   "/user/hand/right/input/a/click"},
+        {toggle_map_action_,     "/user/hand/right/input/b/click"},
+        {pause_action_,          "/user/hand/left/input/menu/click"},
+        {right_aim_pose_action_, "/user/hand/right/input/aim/pose"},
+        {left_aim_pose_action_,  "/user/hand/left/input/aim/pose"},
     });
 
     // Valve Index / SteamVR / Steam Frame fallback
     suggest("/interaction_profiles/valve/index_controller", {
-        {move_action_,   "/user/hand/left/input/thumbstick"},
-        {turn_action_,   "/user/hand/right/input/thumbstick"},
-        {sprint_action_, "/user/hand/left/input/trigger/value"},
-        {fire_action_,   "/user/hand/right/input/trigger/value"},
+        {move_action_,           "/user/hand/left/input/thumbstick"},
+        {turn_action_,           "/user/hand/right/input/thumbstick"},
+        {sprint_action_,         "/user/hand/left/input/trigger/value"},
+        {fire_action_,           "/user/hand/right/input/trigger/value"},
+        {cycle_weapon_action_,   "/user/hand/right/input/a/click"},
+        {toggle_map_action_,     "/user/hand/right/input/b/click"},
+        {pause_action_,          "/user/hand/left/input/b/click"},
+        {right_aim_pose_action_, "/user/hand/right/input/aim/pose"},
+        {left_aim_pose_action_,  "/user/hand/left/input/aim/pose"},
     });
+
+    // Create 6DoF aim action spaces
+    auto mk_space = [&](XrAction act, XrSpace& out) {
+        XrActionSpaceCreateInfo asci_sp{XR_TYPE_ACTION_SPACE_CREATE_INFO};
+        asci_sp.action = act;
+        asci_sp.poseInActionSpace.orientation.w = 1.0f;
+        return xr_ok(xrCreateActionSpace(session_, &asci_sp, &out), "xrCreateActionSpace");
+    };
+    mk_space(right_aim_pose_action_, right_aim_space_);
+    mk_space(left_aim_pose_action_, left_aim_space_);
 
     XrSessionActionSetsAttachInfo attach{XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO};
     attach.countActionSets = 1;
@@ -392,7 +416,33 @@ bool XrContext::create_actions() {
     return xr_ok(xrAttachSessionActionSets(session_, &attach), "xrAttachSessionActionSets");
 }
 
-void XrContext::poll_input(PlayerInput& out) {
+void XrContext::locate_hand_poses(XrTime display_time, const glm::vec3& rig_pos, const glm::quat& rig_rot,
+                                  VrHandVisual& out_hands) {
+    out_hands = {};
+    if (display_time == 0) return;
+
+    auto locate_one = [&](XrSpace sp, bool& valid, glm::vec3& pos_m, glm::quat& rot) {
+        if (sp == XR_NULL_HANDLE) return;
+        XrSpaceLocation loc{XR_TYPE_SPACE_LOCATION};
+        if (XR_SUCCEEDED(xrLocateSpace(sp, app_space_, display_time, &loc))) {
+            constexpr XrSpaceLocationFlags kNeed =
+                XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+            if ((loc.locationFlags & kNeed) == kNeed) {
+                glm::vec3 lp(loc.pose.position.x, loc.pose.position.y, loc.pose.position.z);
+                glm::quat lq(loc.pose.orientation.w, loc.pose.orientation.x,
+                             loc.pose.orientation.y, loc.pose.orientation.z);
+                pos_m = rig_pos + rig_rot * lp;
+                rot = rig_rot * lq;
+                valid = true;
+            }
+        }
+    };
+
+    locate_one(right_aim_space_, out_hands.right_valid, out_hands.right_pos_m, out_hands.right_rot);
+    locate_one(left_aim_space_, out_hands.left_valid, out_hands.left_pos_m, out_hands.left_rot);
+}
+
+void XrContext::poll_input(PlayerInput& out, const WorldSim* sim) {
     out = {};
     if (!session_running_ || action_set_ == XR_NULL_HANDLE) return;
 
@@ -411,6 +461,14 @@ void XrContext::poll_input(PlayerInput& out) {
         float sy = std::abs(move_st.currentState.y) > 0.15f ? move_st.currentState.y : 0.0f;
         out.move_right = sx;
         out.move_forward = sy;
+        // Left stick vertical navigates pause menu
+        if (!menu_vert_latched_ && std::abs(sy) > 0.65f) {
+            if (sy > 0.0f) out.menu_up = true;
+            else out.menu_down = true;
+            menu_vert_latched_ = true;
+        } else if (std::abs(sy) < 0.25f) {
+            menu_vert_latched_ = false;
+        }
     }
 
     XrActionStateVector2f turn_st{XR_TYPE_ACTION_STATE_VECTOR2F};
@@ -418,7 +476,7 @@ void XrContext::poll_input(PlayerInput& out) {
     if (XR_SUCCEEDED(xrGetActionStateVector2f(session_, &gi, &turn_st)) && turn_st.isActive) {
         float tx = turn_st.currentState.x;
         if (!snap_turn_latched_ && std::abs(tx) > 0.65f) {
-            out.snap_yaw_deg = (tx > 0.0f) ? -30.0f : 30.0f;  // CCW yaw in Immercenary
+            out.snap_yaw_deg = (tx > 0.0f) ? -30.0f : 30.0f;
             snap_turn_latched_ = true;
         } else if (std::abs(tx) < 0.25f) {
             snap_turn_latched_ = false;
@@ -429,6 +487,64 @@ void XrContext::poll_input(PlayerInput& out) {
     gi.action = sprint_action_;
     if (XR_SUCCEEDED(xrGetActionStateFloat(session_, &gi, &sprint_st)) && sprint_st.isActive) {
         out.sprint = sprint_st.currentState > 0.5f;
+    }
+
+    XrActionStateFloat fire_st{XR_TYPE_ACTION_STATE_FLOAT};
+    gi.action = fire_action_;
+    bool fire_now = false;
+    if (XR_SUCCEEDED(xrGetActionStateFloat(session_, &gi, &fire_st)) && fire_st.isActive) {
+        fire_now = fire_st.currentState > 0.55f;
+    }
+    out.fire = fire_now;
+    out.fire_pressed = (fire_now && !prev_fire_);
+    if (sim && sim->is_paused() && out.fire_pressed) {
+        out.menu_select = true;
+    }
+    prev_fire_ = fire_now;
+
+    XrActionStateBoolean cyc_st{XR_TYPE_ACTION_STATE_BOOLEAN};
+    gi.action = cycle_weapon_action_;
+    bool cyc_now = false;
+    if (XR_SUCCEEDED(xrGetActionStateBoolean(session_, &gi, &cyc_st)) && cyc_st.isActive) {
+        cyc_now = (cyc_st.currentState == XR_TRUE);
+    }
+    if (cyc_now && !prev_cycle_) {
+        if (sim && sim->is_paused()) out.menu_select = true;
+        else out.cycle_weapon_next = true;
+    }
+    prev_cycle_ = cyc_now;
+
+    XrActionStateBoolean map_st{XR_TYPE_ACTION_STATE_BOOLEAN};
+    gi.action = toggle_map_action_;
+    bool map_now = false;
+    if (XR_SUCCEEDED(xrGetActionStateBoolean(session_, &gi, &map_st)) && map_st.isActive) {
+        map_now = (map_st.currentState == XR_TRUE);
+    }
+    out.toggle_map = (map_now && !prev_map_);
+    prev_map_ = map_now;
+
+    XrActionStateBoolean pause_st{XR_TYPE_ACTION_STATE_BOOLEAN};
+    gi.action = pause_action_;
+    bool pause_now = false;
+    if (XR_SUCCEEDED(xrGetActionStateBoolean(session_, &gi, &pause_st)) && pause_st.isActive) {
+        pause_now = (pause_st.currentState == XR_TRUE);
+    }
+    out.toggle_pause = (pause_now && !prev_pause_);
+    prev_pause_ = pause_now;
+
+    // Feed 6DoF right-hand aim ray directly into FireShot!
+    if (last_hands_.right_valid) {
+        glm::vec3 fwd_vk = last_hands_.right_rot * glm::vec3(0.0f, 0.0f, -1.0f);
+        glm::vec3 muzzle_vk = last_hands_.right_pos_m + fwd_vk * 0.14f;
+        glm::vec3 orig_w = VkWorldRenderer::vk_to_world(muzzle_vk);
+        glm::vec3 dir_w = VkWorldRenderer::vk_dir_to_world(fwd_vk);
+        out.use_aim_ray = true;
+        out.aim_origin_wx = orig_w.x;
+        out.aim_origin_wy = orig_w.y;
+        out.aim_origin_wz = orig_w.z;
+        out.aim_dir_wx = dir_w.x;
+        out.aim_dir_wy = dir_w.y;
+        out.aim_dir_wz = dir_w.z;
     }
 }
 
@@ -460,8 +576,14 @@ bool XrContext::poll_events() {
 
 bool XrContext::render_world_frame(VkContext& vk_ctx,
                                    VkWorldRenderer* renderer,
+                                   VkHud* hud,
+                                   VkFrontend* frontend,
+                                   const GameShell* shell,
+                                   const CinepakPlayer* film,
+                                   const DoasysEngine* doasys,
                                    const WorldB3D* world,
                                    const FloorAssets* floor,
+                                   const RadarMaps* radar,
                                    const WorldSim* sim,
                                    float alpha,
                                    float time_sec) {
@@ -470,6 +592,7 @@ bool XrContext::render_world_frame(VkContext& vk_ctx,
     XrFrameWaitInfo fwi{XR_TYPE_FRAME_WAIT_INFO};
     XrFrameState fs{XR_TYPE_FRAME_STATE};
     if (!xr_ok(xrWaitFrame(session_, &fwi, &fs), "xrWaitFrame")) return false;
+    last_display_time_ = fs.predictedDisplayTime;
 
     XrFrameBeginInfo fbi{XR_TYPE_FRAME_BEGIN_INFO};
     if (!xr_ok(xrBeginFrame(session_, &fbi), "xrBeginFrame")) return false;
@@ -490,25 +613,31 @@ bool XrContext::render_world_frame(VkContext& vk_ctx,
         if (XR_SUCCEEDED(xrLocateViews(session_, &vli, &vs, view_count, &view_count, views.data()))) {
             proj_views.resize(view_count);
 
-            const bool have_world = (renderer && world && floor && sim);
-            // Base rig transform in Vulkan/XR Y-up meters:
-            // Immercenary yaw=90 (North = -Z in Vulkan) corresponds to 0 rad rotation around +Y.
+            const bool in_theater = (shell && shell->mode() != ShellMode::Overworld && frontend && sim && hud && film && doasys);
+            const bool have_world = (!in_theater && renderer && world && floor && sim);
             glm::vec3 rig_pos(0.0f);
             glm::quat rig_rot(1.0f, 0.0f, 0.0f, 0.0f);
-            if (have_world) {
+            if (in_theater) {
+                frontend->update_and_upload(vk_ctx, *shell, sim->save(), hud->fonts(), *film, *doasys);
+            } else if (have_world) {
                 rig_pos = VkWorldRenderer::world_to_vk(sim->interp_x(alpha), sim->interp_y(alpha),
                                                        sim->interp_eye_z(alpha));
                 float yaw_rad = glm::radians(sim->yaw_deg() - 90.0f);
                 rig_rot = glm::angleAxis(yaw_rad, glm::vec3(0.0f, 1.0f, 0.0f));
 
-                // Prepare dynamic floor + upright billboards once using eye 0's horizontal right vector
+                locate_hand_poses(fs.predictedDisplayTime, rig_pos, rig_rot, last_hands_);
+
                 glm::quat hmd_q(views[0].pose.orientation.w, views[0].pose.orientation.x,
                                 views[0].pose.orientation.y, views[0].pose.orientation.z);
                 glm::quat world_q = rig_rot * hmd_q;
                 glm::vec3 cam_right = world_q * glm::vec3(1.0f, 0.0f, 0.0f);
                 glm::vec3 hmd_p(views[0].pose.position.x, views[0].pose.position.y, views[0].pose.position.z);
                 glm::vec3 eye_world = rig_pos + rig_rot * hmd_p;
-                renderer->prepare_frame(*world, *floor, *sim, alpha, eye_world, cam_right);
+
+                renderer->prepare_frame(*world, *floor, *sim, alpha, eye_world, cam_right, &last_hands_);
+                if (hud && radar) {
+                    hud->update_and_upload(vk_ctx, *sim, *radar, alpha, true);
+                }
             }
 
             float pulse = 0.5f + 0.5f * std::sin(time_sec * 2.0f);
@@ -525,7 +654,18 @@ bool XrContext::render_world_frame(VkContext& vk_ctx,
                 wi.timeout = XR_INFINITE_DURATION;
                 xrWaitSwapchainImage(sc.handle, &wi);
 
-                if (have_world) {
+                if (in_theater) {
+                    glm::quat eye_q(views[i].pose.orientation.w, views[i].pose.orientation.x,
+                                    views[i].pose.orientation.y, views[i].pose.orientation.z);
+                    glm::vec3 eye_p(views[i].pose.position.x, views[i].pose.position.y, views[i].pose.position.z);
+                    glm::mat4 view_mat = glm::inverse(glm::translate(glm::mat4(1.0f), eye_p) * glm::mat4_cast(eye_q));
+                    glm::mat4 proj_mat = xr_fov_to_vulkan_proj(views[i].fov, 0.08f, 100.0f);
+                    glm::mat4 vp = proj_mat * view_mat;
+                    vk_ctx.render_xr_eye(sc.views[img_idx], {sc.width, sc.height}, swapchain_format_, clear_world,
+                                         [&](VkCommandBuffer cb, VkExtent2D ext) {
+                                             frontend->record_draw_vr_theater(cb, ext, vp);
+                                         });
+                } else if (have_world) {
                     glm::quat eye_q(views[i].pose.orientation.w, views[i].pose.orientation.x,
                                     views[i].pose.orientation.y, views[i].pose.orientation.z);
                     glm::vec3 eye_local_p(views[i].pose.position.x, views[i].pose.position.y, views[i].pose.position.z);
@@ -534,12 +674,20 @@ bool XrContext::render_world_frame(VkContext& vk_ctx,
 
                     glm::mat4 eye_to_world = glm::translate(glm::mat4(1.0f), eye_world_p) * glm::mat4_cast(world_q);
                     glm::mat4 view_mat = glm::inverse(eye_to_world);
-                    glm::mat4 proj_mat = xr_fov_to_vulkan_proj(views[i].fov, 0.1f, 200.0f);
+                    glm::mat4 proj_mat = xr_fov_to_vulkan_proj(views[i].fov, 0.08f, 200.0f);
                     glm::mat4 vp = proj_mat * view_mat;
 
                     vk_ctx.render_xr_eye(sc.views[img_idx], {sc.width, sc.height}, swapchain_format_, clear_world,
                                          [&](VkCommandBuffer cb, VkExtent2D ext) {
                                              renderer->record_draw(cb, ext, vp, eye_world_p, *sim);
+                                             if (hud) {
+                                                 if (last_hands_.left_valid) {
+                                                     hud->record_draw_vr_wrist(cb, ext, vp,
+                                                                               last_hands_.left_pos_m,
+                                                                               last_hands_.left_rot);
+                                                 }
+                                                 hud->record_draw_vr_visor(cb, ext, vp, eye_world_p, world_q, *sim);
+                                             }
                                          });
                 } else {
                     vk_ctx.render_xr_eye(sc.views[img_idx], {sc.width, sc.height}, swapchain_format_, clear_missing, {});
@@ -589,6 +737,14 @@ void XrContext::shutdown(VkContext& vk_ctx) {
     }
     swapchains_.clear();
 
+    if (right_aim_space_ != XR_NULL_HANDLE) {
+        xrDestroySpace(right_aim_space_);
+        right_aim_space_ = XR_NULL_HANDLE;
+    }
+    if (left_aim_space_ != XR_NULL_HANDLE) {
+        xrDestroySpace(left_aim_space_);
+        left_aim_space_ = XR_NULL_HANDLE;
+    }
     if (action_set_ != XR_NULL_HANDLE) {
         xrDestroyActionSet(action_set_);
         action_set_ = XR_NULL_HANDLE;
