@@ -3,8 +3,9 @@
 *.iso
 *.bin
 *.cue
+extracted
 extracted/
-assets/
+/assets/
 *.html
 *_files/
 
@@ -28,3 +29,10 @@ native/.tmp/
 
 # ---- Session scratch ----
 out/
+
+# ---- Android / Gradle ----
+platforms/android/.gradle/
+platforms/android/app/build/
+platforms/android/app/.cxx/
+platforms/android/build/
+platforms/android/local.properties

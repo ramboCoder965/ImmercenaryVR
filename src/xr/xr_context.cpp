@@ -1,0 +1,615 @@
+#ifdef IM_ENABLE_VR
+
+#include "xr/xr_context.h"
+#include "core/log.h"
+
+#include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/quaternion.hpp>
+
+#include <cmath>
+#include <cstring>
+#include <string>
+
+namespace im {
+
+namespace {
+
+bool xr_ok(XrResult r, const char* what) {
+    if (XR_SUCCEEDED(r)) return true;
+    IM_LOGE("OpenXR call failed (%s): result=%d", what, static_cast<int>(r));
+    return false;
+}
+
+// Build Vulkan right-handed [0, 1] depth asymmetric projection matrix (with Y flipped for Vulkan NDC).
+glm::mat4 xr_fov_to_vulkan_proj(const XrFovf& fov, float near_z, float far_z) {
+    float tan_l = std::tan(fov.angleLeft);
+    float tan_r = std::tan(fov.angleRight);
+    float tan_u = std::tan(fov.angleUp);
+    float tan_d = std::tan(fov.angleDown);
+    float tan_w = tan_r - tan_l;
+    float tan_h = tan_u - tan_d;
+
+    glm::mat4 m(0.0f);
+    m[0][0] = 2.0f / tan_w;
+    m[2][0] = (tan_r + tan_l) / tan_w;
+    // Flip Y for Vulkan clip space (top = -1, bottom = +1)
+    m[1][1] = -2.0f / tan_h;
+    m[2][1] = -(tan_u + tan_d) / tan_h;
+    m[2][2] = -far_z / (far_z - near_z);
+    m[3][2] = -(far_z * near_z) / (far_z - near_z);
+    m[2][3] = -1.0f;
+    return m;
+}
+
+}  // namespace
+
+XrContext::~XrContext() = default;
+
+#ifdef __ANDROID__
+bool XrContext::init_loader(JavaVM* vm, jobject activity) {
+    android_vm_ = vm;
+    android_activity_ = activity;
+    PFN_xrInitializeLoaderKHR fn = nullptr;
+    XrResult r = xrGetInstanceProcAddr(XR_NULL_HANDLE, "xrInitializeLoaderKHR",
+                                       reinterpret_cast<PFN_xrVoidFunction*>(&fn));
+    if (!XR_SUCCEEDED(r) || !fn) {
+        IM_LOGW("xrInitializeLoaderKHR not exported (result=%d)", static_cast<int>(r));
+        return true;
+    }
+    XrLoaderInitInfoAndroidKHR info{XR_TYPE_LOADER_INIT_INFO_ANDROID_KHR};
+    info.applicationVM = vm;
+    info.applicationContext = activity;
+    return xr_ok(fn(reinterpret_cast<const XrLoaderInitInfoBaseHeaderKHR*>(&info)), "xrInitializeLoaderKHR");
+}
+#endif
+
+bool XrContext::init(VkContext& vk_ctx) {
+    if (!create_instance()) return false;
+    if (!create_vulkan_and_session(vk_ctx)) return false;
+    if (!create_swapchains(vk_ctx)) return false;
+    if (!create_actions()) {
+        IM_LOGW("OpenXR actions failed to initialize; continuing with HMD tracking only");
+    }
+    IM_LOGI("OpenXR initialized cleanly on system '%s' (%zu views)",
+            system_props_.systemName, swapchains_.size());
+    return true;
+}
+
+bool XrContext::create_instance() {
+    uint32_t ext_count = 0;
+    if (!xr_ok(xrEnumerateInstanceExtensionProperties(nullptr, 0, &ext_count, nullptr),
+               "xrEnumerateInstanceExtensionProperties(count)")) {
+        return false;
+    }
+    std::vector<XrExtensionProperties> avail(ext_count, {XR_TYPE_EXTENSION_PROPERTIES});
+    if (!xr_ok(xrEnumerateInstanceExtensionProperties(nullptr, ext_count, &ext_count, avail.data()),
+               "xrEnumerateInstanceExtensionProperties")) {
+        return false;
+    }
+
+    auto has_ext = [&](const char* name) {
+        for (const auto& e : avail) {
+            if (std::strcmp(e.extensionName, name) == 0) return true;
+        }
+        return false;
+    };
+
+    std::vector<const char*> enabled_exts;
+    if (!has_ext(XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME)) {
+        IM_LOGE("OpenXR runtime does not support %s", XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME);
+        return false;
+    }
+    enabled_exts.push_back(XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME);
+
+#ifdef __ANDROID__
+    XrInstanceCreateInfoAndroidKHR android_ici{XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR};
+    bool use_android_ext = has_ext(XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME);
+    if (use_android_ext) {
+        enabled_exts.push_back(XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME);
+        android_ici.applicationVM = android_vm_;
+        android_ici.applicationActivity = android_activity_;
+    }
+#endif
+
+    XrInstanceCreateInfo ici{XR_TYPE_INSTANCE_CREATE_INFO};
+#ifdef __ANDROID__
+    if (use_android_ext) {
+        ici.next = &android_ici;
+    }
+#endif
+    std::strncpy(ici.applicationInfo.applicationName, "ImmercenaryVR", XR_MAX_APPLICATION_NAME_SIZE - 1);
+    ici.applicationInfo.applicationVersion = 1;
+    std::strncpy(ici.applicationInfo.engineName, "ImmercenaryDecomp", XR_MAX_ENGINE_NAME_SIZE - 1);
+    ici.applicationInfo.engineVersion = 1;
+    ici.applicationInfo.apiVersion = XR_API_VERSION_1_0;
+    ici.enabledExtensionCount = static_cast<uint32_t>(enabled_exts.size());
+    ici.enabledExtensionNames = enabled_exts.data();
+
+    if (!xr_ok(xrCreateInstance(&ici, &instance_), "xrCreateInstance")) return false;
+
+    XrSystemGetInfo sgi{XR_TYPE_SYSTEM_GET_INFO};
+    sgi.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
+    if (!xr_ok(xrGetSystem(instance_, &sgi, &system_id_), "xrGetSystem")) return false;
+
+    system_props_ = {XR_TYPE_SYSTEM_PROPERTIES};
+    xrGetSystemProperties(instance_, system_id_, &system_props_);
+    return true;
+}
+
+bool XrContext::create_vulkan_and_session(VkContext& vk_ctx) {
+    PFN_xrGetVulkanGraphicsRequirements2KHR pfn_reqs = nullptr;
+    PFN_xrCreateVulkanInstanceKHR pfn_create_inst = nullptr;
+    PFN_xrGetVulkanGraphicsDevice2KHR pfn_get_gpu = nullptr;
+    PFN_xrCreateVulkanDeviceKHR pfn_create_dev = nullptr;
+
+    xrGetInstanceProcAddr(instance_, "xrGetVulkanGraphicsRequirements2KHR", reinterpret_cast<PFN_xrVoidFunction*>(&pfn_reqs));
+    xrGetInstanceProcAddr(instance_, "xrCreateVulkanInstanceKHR", reinterpret_cast<PFN_xrVoidFunction*>(&pfn_create_inst));
+    xrGetInstanceProcAddr(instance_, "xrGetVulkanGraphicsDevice2KHR", reinterpret_cast<PFN_xrVoidFunction*>(&pfn_get_gpu));
+    xrGetInstanceProcAddr(instance_, "xrCreateVulkanDeviceKHR", reinterpret_cast<PFN_xrVoidFunction*>(&pfn_create_dev));
+    if (!pfn_reqs || !pfn_create_inst || !pfn_get_gpu || !pfn_create_dev) {
+        IM_LOGE("Missing XR_KHR_vulkan_enable2 function pointers");
+        return false;
+    }
+
+    XrGraphicsRequirementsVulkan2KHR reqs{XR_TYPE_GRAPHICS_REQUIREMENTS_VULKAN2_KHR};
+    if (!xr_ok(pfn_reqs(instance_, system_id_, &reqs), "xrGetVulkanGraphicsRequirements2KHR")) return false;
+
+    VkApplicationInfo app_info{};
+    app_info.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+    app_info.pApplicationName = "ImmercenaryVR";
+    app_info.applicationVersion = VK_MAKE_VERSION(0, 1, 0);
+    app_info.pEngineName = "ImmercenaryDecomp";
+    app_info.engineVersion = VK_MAKE_VERSION(0, 1, 0);
+    app_info.apiVersion = VK_API_VERSION_1_1;
+
+    VkInstanceCreateInfo vk_ici{};
+    vk_ici.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    vk_ici.pApplicationInfo = &app_info;
+
+    XrVulkanInstanceCreateInfoKHR xr_vk_ici{XR_TYPE_VULKAN_INSTANCE_CREATE_INFO_KHR};
+    xr_vk_ici.systemId = system_id_;
+    xr_vk_ici.pfnGetInstanceProcAddr = &vkGetInstanceProcAddr;
+    xr_vk_ici.vulkanCreateInfo = &vk_ici;
+
+    VkInstance vk_inst = VK_NULL_HANDLE;
+    VkResult vk_res = VK_SUCCESS;
+    if (!xr_ok(pfn_create_inst(instance_, &xr_vk_ici, &vk_inst, &vk_res), "xrCreateVulkanInstanceKHR") ||
+        vk_res != VK_SUCCESS) {
+        IM_LOGE("xrCreateVulkanInstanceKHR vkResult=%d", static_cast<int>(vk_res));
+        return false;
+    }
+
+    XrVulkanGraphicsDeviceGetInfoKHR gdgi{XR_TYPE_VULKAN_GRAPHICS_DEVICE_GET_INFO_KHR};
+    gdgi.systemId = system_id_;
+    gdgi.vulkanInstance = vk_inst;
+    VkPhysicalDevice vk_gpu = VK_NULL_HANDLE;
+    if (!xr_ok(pfn_get_gpu(instance_, &gdgi, &vk_gpu), "xrGetVulkanGraphicsDevice2KHR")) return false;
+
+    uint32_t qf_count = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(vk_gpu, &qf_count, nullptr);
+    std::vector<VkQueueFamilyProperties> qfs(qf_count);
+    vkGetPhysicalDeviceQueueFamilyProperties(vk_gpu, &qf_count, qfs.data());
+    uint32_t gfx_qf = 0;
+    bool found_qf = false;
+    for (uint32_t i = 0; i < qf_count; ++i) {
+        if (qfs[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) {
+            gfx_qf = i;
+            found_qf = true;
+            break;
+        }
+    }
+    if (!found_qf) {
+        IM_LOGE("No Vulkan graphics queue family on XR GPU");
+        return false;
+    }
+
+    float priority = 1.0f;
+    VkDeviceQueueCreateInfo qci{};
+    qci.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+    qci.queueFamilyIndex = gfx_qf;
+    qci.queueCount = 1;
+    qci.pQueuePriorities = &priority;
+
+    VkDeviceCreateInfo vk_dci{};
+    vk_dci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+    vk_dci.queueCreateInfoCount = 1;
+    vk_dci.pQueueCreateInfos = &qci;
+
+    XrVulkanDeviceCreateInfoKHR xr_vk_dci{XR_TYPE_VULKAN_DEVICE_CREATE_INFO_KHR};
+    xr_vk_dci.systemId = system_id_;
+    xr_vk_dci.pfnGetInstanceProcAddr = &vkGetInstanceProcAddr;
+    xr_vk_dci.vulkanPhysicalDevice = vk_gpu;
+    xr_vk_dci.vulkanCreateInfo = &vk_dci;
+
+    VkDevice vk_dev = VK_NULL_HANDLE;
+    if (!xr_ok(pfn_create_dev(instance_, &xr_vk_dci, &vk_dev, &vk_res), "xrCreateVulkanDeviceKHR") ||
+        vk_res != VK_SUCCESS) {
+        IM_LOGE("xrCreateVulkanDeviceKHR vkResult=%d", static_cast<int>(vk_res));
+        return false;
+    }
+
+    if (!vk_ctx.init_from_xr(vk_inst, vk_gpu, vk_dev, gfx_qf, 0, swapchain_format_, true)) {
+        return false;
+    }
+
+    XrGraphicsBindingVulkan2KHR binding{XR_TYPE_GRAPHICS_BINDING_VULKAN2_KHR};
+    binding.instance = vk_inst;
+    binding.physicalDevice = vk_gpu;
+    binding.device = vk_dev;
+    binding.queueFamilyIndex = gfx_qf;
+    binding.queueIndex = 0;
+
+    XrSessionCreateInfo sci{XR_TYPE_SESSION_CREATE_INFO};
+    sci.next = &binding;
+    sci.systemId = system_id_;
+    if (!xr_ok(xrCreateSession(instance_, &sci, &session_), "xrCreateSession")) return false;
+
+    XrReferenceSpaceCreateInfo rsci{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
+    rsci.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
+    rsci.poseInReferenceSpace.orientation.w = 1.0f;
+    if (!xr_ok(xrCreateReferenceSpace(session_, &rsci, &app_space_), "xrCreateReferenceSpace")) return false;
+
+    return true;
+}
+
+bool XrContext::create_swapchains(VkContext& vk_ctx) {
+    uint32_t view_count = 0;
+    if (!xr_ok(xrEnumerateViewConfigurationViews(instance_, system_id_, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO,
+                                                 0, &view_count, nullptr),
+               "xrEnumerateViewConfigurationViews(count)")) {
+        return false;
+    }
+    config_views_.assign(view_count, {XR_TYPE_VIEW_CONFIGURATION_VIEW});
+    if (!xr_ok(xrEnumerateViewConfigurationViews(instance_, system_id_, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO,
+                                                 view_count, &view_count, config_views_.data()),
+               "xrEnumerateViewConfigurationViews")) {
+        return false;
+    }
+
+    uint32_t fmt_count = 0;
+    xrEnumerateSwapchainFormats(session_, 0, &fmt_count, nullptr);
+    std::vector<int64_t> fmts(fmt_count);
+    xrEnumerateSwapchainFormats(session_, fmt_count, &fmt_count, fmts.data());
+    swapchain_format_ = VK_FORMAT_R8G8B8A8_SRGB;
+    bool chosen = false;
+    const VkFormat preferred[] = {VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM};
+    for (VkFormat p : preferred) {
+        for (int64_t f : fmts) {
+            if (static_cast<VkFormat>(f) == p) {
+                swapchain_format_ = p;
+                chosen = true;
+                break;
+            }
+        }
+        if (chosen) break;
+    }
+    if (!chosen && !fmts.empty()) {
+        swapchain_format_ = static_cast<VkFormat>(fmts[0]);
+    }
+
+    swapchains_.resize(view_count);
+    for (uint32_t i = 0; i < view_count; ++i) {
+        auto& sc = swapchains_[i];
+        sc.width = config_views_[i].recommendedImageRectWidth;
+        sc.height = config_views_[i].recommendedImageRectHeight;
+
+        XrSwapchainCreateInfo scci{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+        scci.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+        scci.format = static_cast<int64_t>(swapchain_format_);
+        scci.sampleCount = 1;
+        scci.width = sc.width;
+        scci.height = sc.height;
+        scci.faceCount = 1;
+        scci.arraySize = 1;
+        scci.mipCount = 1;
+        if (!xr_ok(xrCreateSwapchain(session_, &scci, &sc.handle), "xrCreateSwapchain")) return false;
+
+        uint32_t img_count = 0;
+        xrEnumerateSwapchainImages(sc.handle, 0, &img_count, nullptr);
+        sc.images.assign(img_count, {XR_TYPE_SWAPCHAIN_IMAGE_VULKAN2_KHR});
+        xrEnumerateSwapchainImages(sc.handle, img_count, &img_count,
+                                   reinterpret_cast<XrSwapchainImageBaseHeader*>(sc.images.data()));
+
+        sc.views.resize(img_count, VK_NULL_HANDLE);
+        for (uint32_t j = 0; j < img_count; ++j) {
+            VkImageViewCreateInfo ivci{};
+            ivci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+            ivci.image = sc.images[j].image;
+            ivci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            ivci.format = swapchain_format_;
+            ivci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            ivci.subresourceRange.levelCount = 1;
+            ivci.subresourceRange.layerCount = 1;
+            if (vkCreateImageView(vk_ctx.device(), &ivci, nullptr, &sc.views[j]) != VK_SUCCESS) {
+                IM_LOGE("Failed to create OpenXR swapchain VkImageView");
+                return false;
+            }
+        }
+        IM_LOGI("Created XR eye %u swapchain: %ux%u (%u images, fmt=%d)",
+                i, sc.width, sc.height, img_count, static_cast<int>(swapchain_format_));
+    }
+    return true;
+}
+
+bool XrContext::create_actions() {
+    XrActionSetCreateInfo asci{XR_TYPE_ACTION_SET_CREATE_INFO};
+    std::strncpy(asci.actionSetName, "gameplay", XR_MAX_ACTION_SET_NAME_SIZE - 1);
+    std::strncpy(asci.localizedActionSetName, "Gameplay", XR_MAX_LOCALIZED_ACTION_SET_NAME_SIZE - 1);
+    if (!xr_ok(xrCreateActionSet(instance_, &asci, &action_set_), "xrCreateActionSet")) return false;
+
+    auto mk_action = [&](const char* name, const char* loc, XrActionType ty, XrAction& out) {
+        XrActionCreateInfo aci{XR_TYPE_ACTION_CREATE_INFO};
+        aci.actionType = ty;
+        std::strncpy(aci.actionName, name, XR_MAX_ACTION_NAME_SIZE - 1);
+        std::strncpy(aci.localizedActionName, loc, XR_MAX_LOCALIZED_ACTION_NAME_SIZE - 1);
+        return xr_ok(xrCreateAction(action_set_, &aci, &out), name);
+    };
+
+    if (!mk_action("move", "Move", XR_ACTION_TYPE_VECTOR2F_INPUT, move_action_)) return false;
+    if (!mk_action("turn", "Turn", XR_ACTION_TYPE_VECTOR2F_INPUT, turn_action_)) return false;
+    if (!mk_action("sprint", "Sprint", XR_ACTION_TYPE_FLOAT_INPUT, sprint_action_)) return false;
+    if (!mk_action("fire", "Fire", XR_ACTION_TYPE_FLOAT_INPUT, fire_action_)) return false;
+
+    auto to_path = [&](const char* s) {
+        XrPath p = XR_NULL_PATH;
+        xrStringToPath(instance_, s, &p);
+        return p;
+    };
+
+    auto suggest = [&](const char* profile, const std::vector<std::pair<XrAction, const char*>>& pairs) {
+        std::vector<XrActionSuggestedBinding> bindings;
+        bindings.reserve(pairs.size());
+        for (const auto& [act, path_str] : pairs) {
+            bindings.push_back({act, to_path(path_str)});
+        }
+        XrInteractionProfileSuggestedBinding sb{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
+        sb.interactionProfile = to_path(profile);
+        sb.suggestedBindings = bindings.data();
+        sb.countSuggestedBindings = static_cast<uint32_t>(bindings.size());
+        xrSuggestInteractionProfileBindings(instance_, &sb);
+    };
+
+    // Meta Quest 3 (Oculus Touch)
+    suggest("/interaction_profiles/oculus/touch_controller", {
+        {move_action_,   "/user/hand/left/input/thumbstick"},
+        {turn_action_,   "/user/hand/right/input/thumbstick"},
+        {sprint_action_, "/user/hand/left/input/squeeze/value"},
+        {fire_action_,   "/user/hand/right/input/trigger/value"},
+    });
+
+    // Valve Index / SteamVR / Steam Frame fallback
+    suggest("/interaction_profiles/valve/index_controller", {
+        {move_action_,   "/user/hand/left/input/thumbstick"},
+        {turn_action_,   "/user/hand/right/input/thumbstick"},
+        {sprint_action_, "/user/hand/left/input/trigger/value"},
+        {fire_action_,   "/user/hand/right/input/trigger/value"},
+    });
+
+    XrSessionActionSetsAttachInfo attach{XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO};
+    attach.countActionSets = 1;
+    attach.actionSets = &action_set_;
+    return xr_ok(xrAttachSessionActionSets(session_, &attach), "xrAttachSessionActionSets");
+}
+
+void XrContext::poll_input(PlayerInput& out) {
+    out = {};
+    if (!session_running_ || action_set_ == XR_NULL_HANDLE) return;
+
+    XrActiveActionSet aas{action_set_, XR_NULL_PATH};
+    XrActionsSyncInfo asi{XR_TYPE_ACTIONS_SYNC_INFO};
+    asi.countActiveActionSets = 1;
+    asi.activeActionSets = &aas;
+    if (!XR_SUCCEEDED(xrSyncActions(session_, &asi))) return;
+
+    XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};
+
+    XrActionStateVector2f move_st{XR_TYPE_ACTION_STATE_VECTOR2F};
+    gi.action = move_action_;
+    if (XR_SUCCEEDED(xrGetActionStateVector2f(session_, &gi, &move_st)) && move_st.isActive) {
+        float sx = std::abs(move_st.currentState.x) > 0.15f ? move_st.currentState.x : 0.0f;
+        float sy = std::abs(move_st.currentState.y) > 0.15f ? move_st.currentState.y : 0.0f;
+        out.move_right = sx;
+        out.move_forward = sy;
+    }
+
+    XrActionStateVector2f turn_st{XR_TYPE_ACTION_STATE_VECTOR2F};
+    gi.action = turn_action_;
+    if (XR_SUCCEEDED(xrGetActionStateVector2f(session_, &gi, &turn_st)) && turn_st.isActive) {
+        float tx = turn_st.currentState.x;
+        if (!snap_turn_latched_ && std::abs(tx) > 0.65f) {
+            out.snap_yaw_deg = (tx > 0.0f) ? -30.0f : 30.0f;  // CCW yaw in Immercenary
+            snap_turn_latched_ = true;
+        } else if (std::abs(tx) < 0.25f) {
+            snap_turn_latched_ = false;
+        }
+    }
+
+    XrActionStateFloat sprint_st{XR_TYPE_ACTION_STATE_FLOAT};
+    gi.action = sprint_action_;
+    if (XR_SUCCEEDED(xrGetActionStateFloat(session_, &gi, &sprint_st)) && sprint_st.isActive) {
+        out.sprint = sprint_st.currentState > 0.5f;
+    }
+}
+
+bool XrContext::poll_events() {
+    XrEventDataBuffer ev{XR_TYPE_EVENT_DATA_BUFFER};
+    while (xrPollEvent(instance_, &ev) == XR_SUCCESS) {
+        if (ev.type == XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED) {
+            auto* st = reinterpret_cast<XrEventDataSessionStateChanged*>(&ev);
+            session_state_ = st->state;
+            IM_LOGI("OpenXR session state -> %d", static_cast<int>(session_state_));
+            if (session_state_ == XR_SESSION_STATE_READY) {
+                XrSessionBeginInfo sbi{XR_TYPE_SESSION_BEGIN_INFO};
+                sbi.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+                if (xr_ok(xrBeginSession(session_, &sbi), "xrBeginSession")) {
+                    session_running_ = true;
+                }
+            } else if (session_state_ == XR_SESSION_STATE_STOPPING) {
+                session_running_ = false;
+                xrEndSession(session_);
+            } else if (session_state_ == XR_SESSION_STATE_EXITING ||
+                       session_state_ == XR_SESSION_STATE_LOSS_PENDING) {
+                exit_requested_ = true;
+            }
+        }
+        ev = {XR_TYPE_EVENT_DATA_BUFFER};
+    }
+    return !exit_requested_;
+}
+
+bool XrContext::render_world_frame(VkContext& vk_ctx,
+                                   VkWorldRenderer* renderer,
+                                   const WorldB3D* world,
+                                   const FloorAssets* floor,
+                                   const WorldSim* sim,
+                                   float alpha,
+                                   float time_sec) {
+    if (!session_running_) return true;
+
+    XrFrameWaitInfo fwi{XR_TYPE_FRAME_WAIT_INFO};
+    XrFrameState fs{XR_TYPE_FRAME_STATE};
+    if (!xr_ok(xrWaitFrame(session_, &fwi, &fs), "xrWaitFrame")) return false;
+
+    XrFrameBeginInfo fbi{XR_TYPE_FRAME_BEGIN_INFO};
+    if (!xr_ok(xrBeginFrame(session_, &fbi), "xrBeginFrame")) return false;
+
+    std::vector<XrCompositionLayerBaseHeader*> layers;
+    XrCompositionLayerProjection proj_layer{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+    std::vector<XrCompositionLayerProjectionView> proj_views;
+
+    if (fs.shouldRender) {
+        XrViewLocateInfo vli{XR_TYPE_VIEW_LOCATE_INFO};
+        vli.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+        vli.displayTime = fs.predictedDisplayTime;
+        vli.space = app_space_;
+
+        XrViewState vs{XR_TYPE_VIEW_STATE};
+        uint32_t view_count = static_cast<uint32_t>(swapchains_.size());
+        std::vector<XrView> views(view_count, {XR_TYPE_VIEW});
+        if (XR_SUCCEEDED(xrLocateViews(session_, &vli, &vs, view_count, &view_count, views.data()))) {
+            proj_views.resize(view_count);
+
+            const bool have_world = (renderer && world && floor && sim);
+            // Base rig transform in Vulkan/XR Y-up meters:
+            // Immercenary yaw=90 (North = -Z in Vulkan) corresponds to 0 rad rotation around +Y.
+            glm::vec3 rig_pos(0.0f);
+            glm::quat rig_rot(1.0f, 0.0f, 0.0f, 0.0f);
+            if (have_world) {
+                rig_pos = VkWorldRenderer::world_to_vk(sim->interp_x(alpha), sim->interp_y(alpha),
+                                                       sim->interp_eye_z(alpha));
+                float yaw_rad = glm::radians(sim->yaw_deg() - 90.0f);
+                rig_rot = glm::angleAxis(yaw_rad, glm::vec3(0.0f, 1.0f, 0.0f));
+
+                // Prepare dynamic floor + upright billboards once using eye 0's horizontal right vector
+                glm::quat hmd_q(views[0].pose.orientation.w, views[0].pose.orientation.x,
+                                views[0].pose.orientation.y, views[0].pose.orientation.z);
+                glm::quat world_q = rig_rot * hmd_q;
+                glm::vec3 cam_right = world_q * glm::vec3(1.0f, 0.0f, 0.0f);
+                glm::vec3 hmd_p(views[0].pose.position.x, views[0].pose.position.y, views[0].pose.position.z);
+                glm::vec3 eye_world = rig_pos + rig_rot * hmd_p;
+                renderer->prepare_frame(*world, *floor, *sim, alpha, eye_world, cam_right);
+            }
+
+            float pulse = 0.5f + 0.5f * std::sin(time_sec * 2.0f);
+            const float clear_world[4] = {0.02f, 0.03f, 0.07f, 1.0f};
+            const float clear_missing[4] = {0.28f + 0.12f * pulse, 0.12f + 0.05f * pulse, 0.03f, 1.0f};
+
+            for (uint32_t i = 0; i < view_count; ++i) {
+                auto& sc = swapchains_[i];
+                uint32_t img_idx = 0;
+                XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+                if (!xr_ok(xrAcquireSwapchainImage(sc.handle, &ai, &img_idx), "xrAcquireSwapchainImage")) continue;
+
+                XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+                wi.timeout = XR_INFINITE_DURATION;
+                xrWaitSwapchainImage(sc.handle, &wi);
+
+                if (have_world) {
+                    glm::quat eye_q(views[i].pose.orientation.w, views[i].pose.orientation.x,
+                                    views[i].pose.orientation.y, views[i].pose.orientation.z);
+                    glm::vec3 eye_local_p(views[i].pose.position.x, views[i].pose.position.y, views[i].pose.position.z);
+                    glm::quat world_q = rig_rot * eye_q;
+                    glm::vec3 eye_world_p = rig_pos + rig_rot * eye_local_p;
+
+                    glm::mat4 eye_to_world = glm::translate(glm::mat4(1.0f), eye_world_p) * glm::mat4_cast(world_q);
+                    glm::mat4 view_mat = glm::inverse(eye_to_world);
+                    glm::mat4 proj_mat = xr_fov_to_vulkan_proj(views[i].fov, 0.1f, 200.0f);
+                    glm::mat4 vp = proj_mat * view_mat;
+
+                    vk_ctx.render_xr_eye(sc.views[img_idx], {sc.width, sc.height}, swapchain_format_, clear_world,
+                                         [&](VkCommandBuffer cb, VkExtent2D ext) {
+                                             renderer->record_draw(cb, ext, vp, eye_world_p, *sim);
+                                         });
+                } else {
+                    vk_ctx.render_xr_eye(sc.views[img_idx], {sc.width, sc.height}, swapchain_format_, clear_missing, {});
+                }
+
+                XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+                xrReleaseSwapchainImage(sc.handle, &ri);
+
+                proj_views[i] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
+                proj_views[i].pose = views[i].pose;
+                proj_views[i].fov = views[i].fov;
+                proj_views[i].subImage.swapchain = sc.handle;
+                proj_views[i].subImage.imageRect.offset = {0, 0};
+                proj_views[i].subImage.imageRect.extent = {static_cast<int32_t>(sc.width),
+                                                           static_cast<int32_t>(sc.height)};
+            }
+            proj_layer.space = app_space_;
+            proj_layer.viewCount = static_cast<uint32_t>(proj_views.size());
+            proj_layer.views = proj_views.data();
+            layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&proj_layer));
+        }
+    }
+
+    XrFrameEndInfo fei{XR_TYPE_FRAME_END_INFO};
+    fei.displayTime = fs.predictedDisplayTime;
+    fei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+    fei.layerCount = static_cast<uint32_t>(layers.size());
+    fei.layers = layers.data();
+    return xr_ok(xrEndFrame(session_, &fei), "xrEndFrame");
+}
+
+void XrContext::shutdown(VkContext& vk_ctx) {
+    if (vk_ctx.device() != VK_NULL_HANDLE) {
+        vkDeviceWaitIdle(vk_ctx.device());
+    }
+    for (auto& sc : swapchains_) {
+        for (VkImageView v : sc.views) {
+            if (v != VK_NULL_HANDLE && vk_ctx.device() != VK_NULL_HANDLE) {
+                vkDestroyImageView(vk_ctx.device(), v, nullptr);
+            }
+        }
+        sc.views.clear();
+        if (sc.handle != XR_NULL_HANDLE) {
+            xrDestroySwapchain(sc.handle);
+            sc.handle = XR_NULL_HANDLE;
+        }
+    }
+    swapchains_.clear();
+
+    if (action_set_ != XR_NULL_HANDLE) {
+        xrDestroyActionSet(action_set_);
+        action_set_ = XR_NULL_HANDLE;
+    }
+    if (app_space_ != XR_NULL_HANDLE) {
+        xrDestroySpace(app_space_);
+        app_space_ = XR_NULL_HANDLE;
+    }
+    if (session_ != XR_NULL_HANDLE) {
+        xrDestroySession(session_);
+        session_ = XR_NULL_HANDLE;
+    }
+    vk_ctx.shutdown();
+    if (instance_ != XR_NULL_HANDLE) {
+        xrDestroyInstance(instance_);
+        instance_ = XR_NULL_HANDLE;
+    }
+    session_running_ = false;
+    exit_requested_ = false;
+}
+
+}  // namespace im
+
+#endif  // IM_ENABLE_VR

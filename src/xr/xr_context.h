@@ -1,0 +1,108 @@
+#pragma once
+
+#ifdef IM_ENABLE_VR
+
+#ifdef __ANDROID__
+#include <jni.h>
+#define XR_USE_PLATFORM_ANDROID
+#elif defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#define XR_USE_PLATFORM_WIN32
+#else
+#define XR_USE_PLATFORM_XLIB
+#endif
+
+#define XR_USE_GRAPHICS_API_VULKAN
+#include <vulkan/vulkan.h>
+#include <openxr/openxr.h>
+#include <openxr/openxr_platform.h>
+
+#include "assets/b3d_loader.h"
+#include "assets/cel_assets.h"
+#include "game/world_sim.h"
+#include "render/vk_context.h"
+#include "render/vk_world_renderer.h"
+
+#include <cstdint>
+#include <vector>
+
+namespace im {
+
+struct XrSwapchainData {
+    XrSwapchain handle = XR_NULL_HANDLE;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    std::vector<XrSwapchainImageVulkan2KHR> images;
+    std::vector<VkImageView> views;
+};
+
+class XrContext {
+public:
+    XrContext() = default;
+    ~XrContext();
+
+    XrContext(const XrContext&) = delete;
+    XrContext& operator=(const XrContext&) = delete;
+
+#ifdef __ANDROID__
+    bool init_loader(JavaVM* vm, jobject activity);
+#endif
+
+    bool init(VkContext& vk_ctx);
+    bool poll_events();
+
+    // Sync OpenXR controller actions -> PlayerInput (left stick move, right stick snap turn, grip sprint).
+    void poll_input(PlayerInput& out);
+
+    // Render one stereoscopic 6DoF VR frame of the 3D overworld (or diagnostic clear if world not loaded).
+    bool render_world_frame(VkContext& vk_ctx,
+                            VkWorldRenderer* renderer,
+                            const WorldB3D* world,
+                            const FloorAssets* floor,
+                            const WorldSim* sim,
+                            float alpha,
+                            float time_sec);
+
+    bool is_session_running() const { return session_running_; }
+    bool is_focused() const { return session_state_ == XR_SESSION_STATE_FOCUSED; }
+    bool should_exit() const { return exit_requested_; }
+    const char* system_name() const { return system_props_.systemName; }
+
+    void shutdown(VkContext& vk_ctx);
+
+private:
+    bool create_instance();
+    bool create_vulkan_and_session(VkContext& vk_ctx);
+    bool create_swapchains(VkContext& vk_ctx);
+    bool create_actions();
+
+#ifdef __ANDROID__
+    JavaVM* android_vm_ = nullptr;
+    jobject android_activity_ = nullptr;
+#endif
+    XrInstance instance_ = XR_NULL_HANDLE;
+    XrSystemId system_id_ = XR_NULL_SYSTEM_ID;
+    XrSystemProperties system_props_{XR_TYPE_SYSTEM_PROPERTIES};
+    XrSession session_ = XR_NULL_HANDLE;
+    XrSpace app_space_ = XR_NULL_HANDLE;
+    XrSessionState session_state_ = XR_SESSION_STATE_UNKNOWN;
+    bool session_running_ = false;
+    bool exit_requested_ = false;
+
+    // Input action set (Quest 3 Touch, Valve Index / Steam Frame, KHR Simple)
+    XrActionSet action_set_ = XR_NULL_HANDLE;
+    XrAction move_action_ = XR_NULL_HANDLE;
+    XrAction turn_action_ = XR_NULL_HANDLE;
+    XrAction sprint_action_ = XR_NULL_HANDLE;
+    XrAction fire_action_ = XR_NULL_HANDLE;
+    bool snap_turn_latched_ = false;
+
+    std::vector<XrViewConfigurationView> config_views_;
+    std::vector<XrSwapchainData> swapchains_;
+    VkFormat swapchain_format_ = VK_FORMAT_R8G8B8A8_SRGB;
+};
+
+}  // namespace im
+
+#endif  // IM_ENABLE_VR

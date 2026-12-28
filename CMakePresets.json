@@ -1,0 +1,60 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 22,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "linux-x64",
+      "displayName": "Linux x86_64 (Desktop + PCVR OpenXR)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/linux-x64",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "IM_ENABLE_VR": "ON"
+      }
+    },
+    {
+      "name": "linux-arm64-steamframe",
+      "displayName": "Steam Frame Native Linux ARM64 (SteamOS 3 + OpenXR)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/linux-arm64",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_SYSTEM_NAME": "Linux",
+        "CMAKE_SYSTEM_PROCESSOR": "aarch64",
+        "CMAKE_C_COMPILER": "aarch64-linux-gnu-gcc",
+        "CMAKE_CXX_COMPILER": "aarch64-linux-gnu-g++",
+        "IM_ENABLE_VR": "ON"
+      }
+    },
+    {
+      "name": "windows-x64",
+      "displayName": "Windows x86_64 (Desktop + PCVR OpenXR)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/windows-x64",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "IM_ENABLE_VR": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "linux-x64",
+      "configurePreset": "linux-x64"
+    },
+    {
+      "name": "linux-arm64-steamframe",
+      "configurePreset": "linux-arm64-steamframe"
+    },
+    {
+      "name": "windows-x64",
+      "configurePreset": "windows-x64"
+    }
+  ]
+}
