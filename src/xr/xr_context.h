@@ -6,8 +6,11 @@
 #include <jni.h>
 #define XR_USE_PLATFORM_ANDROID
 #elif defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
 #include <windows.h>
+#include <unknwn.h>
 #define XR_USE_PLATFORM_WIN32
 #else
 #define XR_USE_PLATFORM_XLIB

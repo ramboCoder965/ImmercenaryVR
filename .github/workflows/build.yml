@@ -71,13 +71,20 @@ jobs:
       - name: Build Windows x64 Release
         run: cmake --build --preset windows-x64
 
+      - name: Stage Windows x64 release bundle
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path build/dist-win64 | Out-Null
+          Copy-Item build/windows-x64/immercenary.exe build/dist-win64/
+          Get-ChildItem -Path build/windows-x64 -Recurse -Filter "*.dll" | ForEach-Object {
+            Copy-Item $_.FullName build/dist-win64/ -Force
+          }
+
       - name: Upload Windows x64 binary
         uses: actions/upload-artifact@v4
         with:
           name: immercenary-windows-x64
-          path: |
-            build/windows-x64/immercenary.exe
-            build/windows-x64/*.dll
+          path: build/dist-win64/
 
   android-arm64:
     name: Android ARM64 APK (Quest 3 & Steam Frame Lepton)
@@ -89,7 +96,7 @@ jobs:
           submodules: recursive
 
       - name: Setup Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
