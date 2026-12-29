@@ -47,7 +47,14 @@ bool OverworldApp::init_gpu(VkContext& vk) {
 
 void OverworldApp::sync_gpu_world(VkContext& vk) {
     if (!gpu_ready_ || !geometry_dirty_) return;
-    renderer_.reload_world_geometry(vk, active_world(), active_cel_bank(), floor_);
+    const RgbaImage* override_floor = encounters_.uses_instanced_arena() ? encounters_.arena_floor_tex() : nullptr;
+    const std::vector<RgbaImage>* arena_props =
+        (encounters_.uses_instanced_arena() && !encounters_.arena_prop_frames().empty())
+            ? &encounters_.arena_prop_frames()
+            : nullptr;
+    const bool use_stadium_cloud = encounters_.is_loki_stadium();
+    renderer_.reload_world_geometry(vk, active_world(), active_cel_bank(), floor_, override_floor,
+                                    use_stadium_cloud, arena_props);
     geometry_dirty_ = false;
 }
 
@@ -175,8 +182,8 @@ void OverworldApp::handle_frontend_input(const FrontendInput& fe) {
             play_film(GameShell::film_vfs_path(1), -1, ShellMode::TitleMenu);
             return;
         }
-        if (fe.up) shell_.set_menu_cursor((shell_.menu_cursor() + 5) % 6);
-        if (fe.down) shell_.set_menu_cursor((shell_.menu_cursor() + 1) % 6);
+        if (fe.up) shell_.set_menu_cursor((shell_.menu_cursor() + 6) % 7);
+        if (fe.down) shell_.set_menu_cursor((shell_.menu_cursor() + 1) % 7);
         if (fe.confirm) {
             switch (shell_.menu_cursor()) {
                 case 0:  // New Jump
@@ -211,6 +218,9 @@ void OverworldApp::handle_frontend_input(const FrontendInput& fe) {
                     break;
                 case 5:  // Language toggle (English / Original)
                     Localization::instance().toggle_language();
+                    break;
+                case 6:  // Optional 120 FPS High-Refresh Mode
+                    shell_.toggle_high_refresh_120hz();
                     break;
                 default:
                     break;

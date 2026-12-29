@@ -368,6 +368,25 @@ bool VkContext::create_desktop_swapchain(uint32_t width, uint32_t height) {
         img_count = caps.maxImageCount;
     }
 
+    VkPresentModeKHR present_mode = VK_PRESENT_MODE_FIFO_KHR;
+    if (high_refresh_mode_) {
+        uint32_t pm_count = 0;
+        vkGetPhysicalDeviceSurfacePresentModesKHR(physical_device_, surface_, &pm_count, nullptr);
+        std::vector<VkPresentModeKHR> pms(pm_count);
+        if (pm_count > 0) {
+            vkGetPhysicalDeviceSurfacePresentModesKHR(physical_device_, surface_, &pm_count, pms.data());
+            for (VkPresentModeKHR pm : pms) {
+                if (pm == VK_PRESENT_MODE_MAILBOX_KHR) {
+                    present_mode = pm;
+                    break;
+                }
+                if (pm == VK_PRESENT_MODE_IMMEDIATE_KHR && present_mode == VK_PRESENT_MODE_FIFO_KHR) {
+                    present_mode = pm;
+                }
+            }
+        }
+    }
+
     VkSwapchainCreateInfoKHR sci{};
     sci.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
     sci.surface = surface_;
@@ -380,7 +399,7 @@ bool VkContext::create_desktop_swapchain(uint32_t width, uint32_t height) {
     sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     sci.preTransform = caps.currentTransform;
     sci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-    sci.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+    sci.presentMode = present_mode;
     sci.clipped = VK_TRUE;
 
     if (vkCreateSwapchainKHR(device_, &sci, nullptr, &swapchain_) != VK_SUCCESS) {
@@ -449,6 +468,15 @@ bool VkContext::recreate_swapchain(uint32_t width, uint32_t height) {
     if (width == 0 || height == 0) return true;
     destroy_desktop_swapchain();
     return create_desktop_swapchain(width, height);
+}
+
+void VkContext::set_high_refresh_mode(bool enable) {
+    if (high_refresh_mode_ == enable) return;
+    high_refresh_mode_ = enable;
+    if (swapchain_ != VK_NULL_HANDLE && swapchain_extent_.width > 0 && swapchain_extent_.height > 0) {
+        recreate_swapchain(swapchain_extent_.width, swapchain_extent_.height);
+        IM_LOGI("VkContext: desktop 120 FPS high-refresh mode -> %s", enable ? "ON (Mailbox/Immediate)" : "OFF (FIFO VSync)");
+    }
 }
 
 bool VkContext::submit_oneshot(const std::function<void(VkCommandBuffer)>& fn) const {

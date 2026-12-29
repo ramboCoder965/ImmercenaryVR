@@ -34,6 +34,7 @@ Supply your own legally owned retail Immercenary (USA or Europe) 3DO disc image
 Linux x64 (Flatscreen & PCVR OpenXR):
   ./linux-x64/immercenary --disc "/path/to/Immercenary.bin"           # Flatscreen (Title Menu)
   ./linux-x64/immercenary --disc "/path/to/Immercenary.bin" --vr      # OpenXR PCVR
+  ./linux-x64/immercenary --disc "/path/to/Immercenary.bin" --120hz   # Enable 120 FPS high-refresh mode
   ./linux-x64/immercenary --disc "/path/to/Immercenary.bin" --direct  # Jump straight to Overworld
 
 Meta Quest 3 & Valve Steam Frame (Lepton Android 11+ ARM64 APK):
@@ -42,10 +43,11 @@ Meta Quest 3 & Valve Steam Frame (Lepton Android 11+ ARM64 APK):
      /sdcard/Android/data/org.immercenary.vr/files/immercenary.bin
      (or /sdcard/Immercenary/immercenary.bin)
   3. Launch "Immercenary VR" from Unknown Sources.
+  4. Optional 120 FPS Mode: toggle "FPS MODE: 120 HZ" on the Title Menu.
 
 Controls:
   Desktop: WASD move, Mouse look, LMB/Space fire, Q/E/Wheel weapon cycle,
-           1/2/3 slots, Tab radar size, P pause, T DOAsys Spire, M momentum toggle
+           1/2/3 slots, Tab radar size, P pause, T DOAsys Spire, M momentum toggle, F12 120 FPS toggle
   VR:      Left stick move, Right stick 30-deg snap turn, Right trigger fire (6DoF hand aim),
            Right A weapon cycle, Right B radar size, Left grip sprint, Left Menu pause,
            Left wrist diegetic HUD & radar

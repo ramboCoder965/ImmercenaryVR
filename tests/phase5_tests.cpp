@@ -229,6 +229,12 @@ int main() {
     // 2c. Rapid mode cycling stress: Overworld <-> Boss Arenas (all 9) <-> P1E <-> FilmTheater <-> TitleMenu
     for (int cid = 6; cid <= 14; ++cid) {
         CHECK(app.enter_boss_encounter(cid), "rapid enter boss encounter");
+        if (cid != 9) {  // all 8 instanced boss arenas have dedicated floor textures
+            CHECK(app.encounters().arena_floor_tex() != nullptr, "instanced boss arena loads dedicated floor tex");
+        }
+        if (cid != 9 && cid != 10) {  // all instanced bosses except Fly have dedicated animated props
+            CHECK(!app.encounters().arena_prop_frames().empty(), "boss arena loads signature animated prop frames");
+        }
         for (int t = 0; t < 10; ++t) app.update(im::WorldSim::kTickDt, {});
         app.encounters().finish_encounter(im::EncounterOutcome::Retreated, app.sim(), app.radar(),
                                           app.world(), app.movers_b3d());
@@ -239,7 +245,34 @@ int main() {
     app.final_encounter().finish(im::FinalEncounterOutcome::Retreated, app.sim(), app.radar(),
                                  app.world(), app.movers_b3d());
     app.shell().set_mode(im::ShellMode::Overworld);
-    std::printf("[PASS] Rapid Overworld <-> All 9 Boss Arenas <-> P1E transition stress passed\n");
+    std::printf("[PASS] Rapid Overworld <-> All 9 Boss Arenas (floors & props) <-> P1E transition stress passed\n");
+
+    // 2d. Optional 120 FPS mode toggle, 360-deg VR clouds, & expressive character combat animations
+    {
+        CHECK(!app.shell().high_refresh_120hz(), "120Hz mode defaults to off");
+        app.shell().set_mode(im::ShellMode::TitleMenu);
+        app.shell().set_menu_cursor(6);
+        im::FrontendInput fe{};
+        fe.confirm = true;
+        app.update(im::WorldSim::kTickDt, {}, fe);
+        CHECK(app.shell().high_refresh_120hz(), "Title Menu cursor 6 toggles 120Hz mode ON");
+        app.update(im::WorldSim::kTickDt, {}, fe);
+        CHECK(!app.shell().high_refresh_120hz(), "Title Menu cursor 6 toggles 120Hz mode OFF");
+        app.shell().set_mode(im::ShellMode::Overworld);
+
+        CHECK(app.floor().long_cloud.w > 0 && app.floor().long_cloud.h > 0, "LongCloud.cel decoded");
+        CHECK(app.floor().stadium_cloud.w > 0 && app.floor().stadium_cloud.h > 0, "StadiumCloud.cel decoded");
+
+        CHECK(!app.sprites().char_hit[6].frames.empty(), "Medusa hit anim loaded");
+        CHECK(!app.sprites().char_strike[7].frames.empty(), "Tesla strike anim loaded");
+        CHECK(!app.sprites().char_strike[12].frames.empty(), "Chameleon strike anim loaded");
+        CHECK(!app.sprites().char_special[7].frames.empty(), "Tesla defend special anim loaded");
+        CHECK(!app.sprites().char_special[12].frames.empty(), "Chameleon stealth special anim loaded");
+        CHECK(!app.sprites().char_special[16].frames.empty(), "PerfectMale crab special anim loaded");
+        CHECK(!app.sprites().char_special[17].frames.empty(), "PerfectFemale melt special anim loaded");
+        CHECK(!app.sprites().char_special[18].frames.empty(), "PerfectRobot flip special anim loaded");
+    }
+    std::printf("[PASS] 120 FPS toggle, 360-deg VR clouds, & expressive character combat animations verified\n");
 
     std::printf("\nALL PHASE 5 ROBUSTNESS & STRESS CHECKS PASSED!\n");
     return 0;

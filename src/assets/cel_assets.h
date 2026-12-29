@@ -56,11 +56,14 @@ private:
     std::vector<RgbaImage> chunked_frames_;
 };
 
-// Floor tile art (15 near 32x32 + 15 far 16x16), 4 animated lake palettes, and 256x256 4bpp tile map.
+// Floor tile art (15 near 32x32 + 15 far 16x16), 4 animated lake palettes, 256x256 tile map,
+// plus 360-degree VR sky cloud panoramas (LongCloud.cel & Loki StadiumCloud.cel).
 struct FloorAssets {
     std::array<RgbaImage, 15> near_tiles;
     std::array<RgbaImage, 4> lake_frames;  // tile 9 with each of the 4 AllLakePals palettes
     std::array<uint8_t, 256 * 256> tile_map{};
+    RgbaImage long_cloud;                  // Perfect/Clouds/LongCloud.cel
+    RgbaImage stadium_cloud;               // Perfect/Loki/StadiumCloud.cel
 
     static constexpr int kTileSize = 16;
     static constexpr int kColBias = 122;
@@ -81,9 +84,12 @@ struct OverworldSprites {
     std::vector<RgbaImage> static_near;
     // 27 prop/weapon anims indexed by ObjectAnimById (0..26)
     std::array<SpriteAnim, 27> prop_anims;
-    // Character run/stand animations for all 19 characters (slot 1 = run, slot 2 = stand)
+    // Character animations for all 19 characters (run, stand, hit, strike, special)
     std::array<SpriteAnim, 19> char_run;
     std::array<SpriteAnim, 19> char_stand;
+    std::array<SpriteAnim, 19> char_hit;
+    std::array<SpriteAnim, 19> char_strike;
+    std::array<SpriteAnim, 19> char_special;
 
     bool load(const OperaVfs& vfs);
 };

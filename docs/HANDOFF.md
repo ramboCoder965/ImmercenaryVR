@@ -141,26 +141,32 @@
 
 ---
 
-### Phase 5 — COMPLETE (All Phases Done + Full ASan/UBSan Hardening!)
-- **OpenXR Advanced VR Extensions (`src/xr/xr_context.{h,cpp}`)**:
+### Phase 5 & Final Polish — COMPLETE (All Phases Done + 120 FPS + Visual Polish + CI!)
+- **OpenXR Advanced VR Extensions & Optional 120 FPS Mode (`src/xr/xr_context.{h,cpp}`, `src/render/vk_context.{h,cpp}`, `src/game/shell.h`, `src/render/vk_frontend.cpp`)**:
   - Negotiates optional `XR_FB_foveation` + `XR_FB_foveation_configuration` + `XR_FB_swapchain_update_state` (+ `XR_FB_foveation_vulkan`) and applies `MEDIUM + DYNAMIC` foveation to all Vulkan eye swapchains on Quest 3 & Steam Frame.
   - Negotiates optional `XR_EXT_eye_gaze_interaction` (`/user/eyes_ext/input/gaze_ext/pose` action + space) with live 6DoF gaze ray tracking and gaze-aim fallback when hand controllers aren't active.
-  - Negotiates optional `XR_FB_display_refresh_rate` (preferring 90 Hz / up to 120 Hz).
+  - **Optional 120 FPS High-Refresh Mode**: toggleable via Title Menu (`FPS MODE: 120 HZ` / `90/STD`), `--120hz` CLI flag, or desktop `F12` hotkey; dynamically calls `xrRequestDisplayRefreshRateFB` (120 Hz vs 90 Hz) on Quest 3 / Steam Frame and switches Desktop Vulkan swapchains between `MAILBOX`/`IMMEDIATE` and `FIFO` while keeping the 1995 fixed-60 Hz simulation deterministic with smooth sub-tick visual interpolation.
   - Supports **Valve Steam Frame (Roy)** (`/interaction_profiles/valve/steam_frame_controller`), **Meta Quest 3 Touch**, **Valve Index**, and **Khronos Simple** interaction profiles.
+- **Visual & Authenticity Polish (`src/assets/cel_assets.*`, `src/game/encounters.*`, `src/game/combat.cpp`, `src/game/final_encounter.cpp`, `src/render/vk_world_renderer.*`)**:
+  - **360° VR Scrolling Cloud Dome**: decodes retail `Perfect/Clouds/LongCloud.cel` and `Perfect/Loki/StadiumCloud.cel` and renders a 24-segment horizon ring drifting smoothly around the sky in both Overworld and Loki's Stadium.
+  - **Boss Arena Dedicated Floors & Signature Animated Props**: loads each instanced lieutenant's retail floor texture (`pyrfloorDetail.bcel`, `Tesla/FloorFar.cel`, `BalkanCels.Cels`, `Torus1aNear.bcel`, `Riberto/floorNear.cel`, `Chameleon/FloorNear.cel`, `ChmainNear.bcel`, `AllFloorPatterns.1`) and animated arena props (`waterfall.anim`, `plasma.anim`, `torch4.anim`, `gears.anim`, `fireplace.anim`, `potflame.anim`, `flag.anim`), hot-swapped cleanly into `VkWorldRenderer`.
+  - **Expressive Character Combat Animations**: decodes & packs 35 secondary retail combat animations (`stand`, `hit`, `strike`/`punch`/`stk`, `defend`, `Stealth`, `pmale.crab`, `pfemale.melt`, `probot.flip`) with live state selection (`special -> hit -> strike -> stand -> run`).
 - **Vulkan Performance & Lifecycle Hardening (`src/render/vk_context.*`, `src/render/vk_world_renderer.*`)**:
   - Cached XR eye `VkFramebuffer`s per `(VkImageView, VkExtent2D)` eliminating per-frame framebuffer creation/destruction churn on mobile Quest 3 / Steam Frame GPUs.
   - Added desktop 0×0 minimize guarding, automatic `VK_ERROR_OUT_OF_DATE_KHR`/`VK_SUBOPTIMAL_KHR` swapchain recovery, null-map/bounds checks on dynamic vertex/index uploads, and descriptor-set binding guard when `wall_index_count_ == 0`.
-- **Cross-Platform Toolchains, Windows Audit & Packaging (`CMakeLists.txt`, `CMakePresets.json`, `cmake/toolchains/`, `scripts/package_release.sh`)**:
+- **Cross-Platform Toolchains, GitHub Actions CI & Packaging (`CMakeLists.txt`, `CMakePresets.json`, `cmake/toolchains/`, `.github/workflows/build.yml`, `scripts/package_release.sh`, `README.md`)**:
   - Audited entire `src/` tree: zero POSIX-only APIs, full `NOMINMAX`/`WIN32_LEAN_AND_MEAN`/`/utf-8` Windows support, `-Wall -Wextra` warning-clean build.
-  - Added presets & toolchains for `linux-x64`, `linux-x64-release`, `linux-x64-asan` (ASan + UBSan + LSan), `linux-arm64-steamframe` (`cmake/toolchains/linux-arm64-steamframe.cmake`), `windows-x64`, and `windows-x64-mingw` (`cmake/toolchains/windows-x64-mingw.cmake`).
+  - Added GitHub Actions CI (`.github/workflows/build.yml`) building Linux x64 Release, Windows x64 MSVC Release, and Android ARM64 OpenXR APK on every push/PR to `main`.
+  - Updated root `README.md` with full ImmercenaryVR documentation, build/deploy instructions, controls, and upstream attribution.
+  - Added presets & toolchains for `linux-x64`, `linux-x64-release`, `linux-x64-asan` (ASan + UBSan + LSan), `linux-arm64-steamframe`, `windows-x64`, and `windows-x64-mingw`.
   - Added `scripts/package_release.sh` producing clean `build/dist/` packages (Linux x64 Release + Quest 3 / Steam Frame Lepton ARM64 APK, zero copyrighted disc assets).
 - **Deep Codebase Robustness & Bug-Proofing Audit (`src/**`, `tests/phase5_tests.cpp`)**:
   - Hardened every binary parser against integer overflow, NaN/Inf, out-of-bounds reads, and OOM allocations (`font_loader.cpp`, `cinepak_player.cpp`, `audio_engine.cpp`, `b3d_loader.cpp`, `doasys.cpp`), added atomic `.tmp`→rename saves (`shell.cpp`), and NaN/Inf hardware input sanitization (`world_sim.cpp`).
-  - Added `tests/phase5_tests.cpp`: fuzzing all parsers, NaN/Inf injection, atomic save recovery, 1,800-tick combat/12-weapon/audio-mixer stress test, and rapid Overworld ↔ All 9 Boss Arenas ↔ `p1e` cycling.
+  - Added `tests/phase5_tests.cpp`: fuzzing all parsers, NaN/Inf injection, atomic save recovery, 1,800-tick combat/12-weapon/audio-mixer stress test, rapid Overworld ↔ All 9 Boss Arenas (floors & props) ↔ `p1e` cycling, 120 FPS toggle, 360° clouds, and expressive character combat animations.
 - **Verified**:
   - `-Wall -Wextra`: **0 compiler warnings** across all native sources!
-  - **AddressSanitizer + UndefinedBehaviorSanitizer + LeakSanitizer (`linux-x64-asan`)**: ALL 5 test suites (`phase1`..`phase5`) + `--smoke-load` — **0 errors, 0 UB, 0 leaks**!
-  - `./scripts/package_release.sh`: Linux x64 Release + Android ARM64 APK (`immercenary-vr-arm64.apk`) — **BUILD SUCCESSFUL**!
+  - **AddressSanitizer + UndefinedBehaviorSanitizer + LeakSanitizer (`linux-x64-asan`)**: ALL 5 test suites (`phase1`..`phase5`) + `--smoke-load --120hz` — **0 errors, 0 UB, 0 leaks**!
+  - `./scripts/package_release.sh`: Linux x64 Release + Android ARM64 APK (`immercenary-vr-arm64.apk`, v1.0.0) — **BUILD SUCCESSFUL**!
 
 ---
 

@@ -61,6 +61,7 @@ public:
     const WorldCelBank& active_cel_bank() const;
     const MoversB3D& movers_b3d() const { return movers_b3d_; }
     const FloorAssets& floor() const { return floor_; }
+    const OverworldSprites& sprites() const { return sprites_; }
     const RadarMaps& radar() const { return radar_; }
     RadarMaps& radar() { return radar_; }
     const WorldSim& sim() const { return sim_; }

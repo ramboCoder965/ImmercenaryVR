@@ -134,7 +134,10 @@ void android_main(struct android_app* app) {
             fe.next_page = in.toggle_map;
 
             float alpha = (gpu_ok && xr.is_focused()) ? world_app.update(dt, in, fe) : 0.0f;
-            if (gpu_ok) world_app.sync_gpu_world(vk);
+            if (gpu_ok) {
+                xr.set_target_120hz(world_app.shell().high_refresh_120hz());
+                world_app.sync_gpu_world(vk);
+            }
 
             if (!xr.render_world_frame(vk,
                                        gpu_ok ? &world_app.renderer() : nullptr,

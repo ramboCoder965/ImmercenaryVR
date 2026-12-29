@@ -75,7 +75,10 @@ public:
     bool reload_world_geometry(VkContext& vk,
                                const WorldB3D& world,
                                const WorldCelBank& bank,
-                               const FloorAssets& floor);
+                               const FloorAssets& floor,
+                               const RgbaImage* override_floor_tex = nullptr,
+                               bool use_stadium_cloud = false,
+                               const std::vector<RgbaImage>* arena_prop_frames = nullptr);
 
     void shutdown(VkContext& vk);
 
@@ -121,7 +124,9 @@ private:
     void destroy_texture(VkContext& vk, GpuTexture& tex, bool keep_desc_set = false);
 
     void rebuild_wall_atlas_and_mesh(VkContext& vk, const WorldB3D& world, const WorldCelBank& bank,
-                                     const FloorAssets& floor);
+                                     const FloorAssets& floor, const RgbaImage* override_floor_tex = nullptr,
+                                     bool use_stadium_cloud = false,
+                                     const std::vector<RgbaImage>* arena_prop_frames = nullptr);
     void build_static_walls(VkContext& vk, const WorldB3D& world, const WorldCelBank& bank,
                             const FloorAssets& floor, const OverworldSprites& sprites);
     void build_fx_geometry(const WorldSim& sim, float alpha, const VrHandVisual* vr_hands);
@@ -142,9 +147,20 @@ private:
     std::unordered_map<int, AtlasRect> wall_rects_;
     std::array<AtlasRect, 15> floor_rects_{};
     std::array<AtlasRect, 4> lake_rects_{};
+    AtlasRect override_floor_rect_{};
+    AtlasRect cloud_rect_{};
+    AtlasRect stadium_cloud_rect_{};
+    bool use_stadium_cloud_ = false;
+    std::vector<AtlasRect> arena_prop_rects_;
+    uint32_t arena_prop_index_start_ = 0;
+    uint32_t arena_prop_index_count_ = 0;
     std::vector<AtlasRect> static_obj_rects_;
     std::array<std::vector<AtlasRect>, 27> prop_anim_rects_{};
     std::array<std::vector<AtlasRect>, 19> char_run_rects_{};
+    std::array<std::vector<AtlasRect>, 19> char_stand_rects_{};
+    std::array<std::vector<AtlasRect>, 19> char_hit_rects_{};
+    std::array<std::vector<AtlasRect>, 19> char_strike_rects_{};
+    std::array<std::vector<AtlasRect>, 19> char_special_rects_{};
     AtlasRect fallback_rect_{};
 
     // Static walls GPU buffers

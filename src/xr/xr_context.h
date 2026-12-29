@@ -85,6 +85,8 @@ public:
     glm::vec3 eye_gaze_origin_m() const { return eye_gaze_origin_m_; }
     glm::vec3 eye_gaze_dir() const { return eye_gaze_dir_; }
     float refresh_rate_hz() const { return refresh_rate_hz_; }
+    bool target_120hz() const { return target_120hz_; }
+    void set_target_120hz(bool enable);
 
     void shutdown(VkContext& vk_ctx);
 
@@ -134,6 +136,7 @@ private:
     bool ext_refresh_rate_ = false;
     bool eye_gaze_supported_ = false;
     bool foveation_applied_ = false;
+    bool target_120hz_ = false;
     float refresh_rate_hz_ = 0.0f;
 
     bool eye_gaze_valid_ = false;

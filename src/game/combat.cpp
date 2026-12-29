@@ -279,6 +279,8 @@ bool CombatSystem::spawn_enemy_shot(WorldSim& sim, int mover_idx, float target_x
                                  sim.player_x(), sim.player_y(), sim.player_eye_z(),
                                  sim.yaw_deg(), 0.75f);
     }
+    // Trigger expressive strike animation on firing mover
+    sim.movers()[static_cast<size_t>(mover_idx)].strike_anim_until_tick = sim.tick_count() + 18;
     return true;
 }
 
@@ -454,6 +456,7 @@ void CombatSystem::resolve_mover_hit(WorldSim& sim, const RadarMaps& radar, int 
     }
 
     // Alarm the mover and (if a crowd Goner) its entire crowd! (ResolveHit 0x00c3e0 / CrowdAim 0x006ac8)
+    m.hit_anim_until_tick = sim.tick_count() + 16;
     if (p.from_player) {
         m.alarmed = true;
         if (m.cid == 0 && m.crowd >= 0 && m.crowd < 4) {

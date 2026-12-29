@@ -1,0 +1,114 @@
+name: Build ImmercenaryVR
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  linux-x64:
+    name: Linux x64 (Clang + Vulkan + OpenXR)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install build & Vulkan/SDL3 dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang ninja-build cmake pkg-config \
+            libvulkan-dev libgl-dev libegl-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev \
+            libwayland-dev libxkbcommon-dev libdrm-dev libgbm-dev \
+            libasound2-dev libpulse-dev
+
+      - name: Configure Linux x64 Release
+        run: cmake --preset linux-x64-release
+
+      - name: Build Linux x64 Release (engine + all test targets)
+        run: cmake --build --preset linux-x64-release
+
+      - name: Upload Linux x64 binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: immercenary-linux-x64
+          path: |
+            build/linux-x64-release/immercenary
+            build/linux-x64-release/_deps/openxr_sdk-build/src/loader/libopenxr_loader.so*
+
+  windows-x64:
+    name: Windows x64 (MSVC + Vulkan + OpenXR)
+    runs-on: windows-2022
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup MSVC x64 developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install Ninja & Vulkan SDK
+        shell: pwsh
+        run: |
+          choco install -y ninja
+          $vkInstaller = "$env:TEMP\vulkan-sdk.exe"
+          Invoke-WebRequest -Uri "https://sdk.lunarg.com/sdk/download/latest/windows/vulkan-sdk.exe" -OutFile $vkInstaller
+          Start-Process -FilePath $vkInstaller -ArgumentList "--root C:\VulkanSDK --accept-licenses --default-answer --confirm-command install" -Wait
+          echo "VULKAN_SDK=C:\VulkanSDK" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          echo "C:\VulkanSDK\Bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Configure Windows x64 Release
+        run: cmake --preset windows-x64
+
+      - name: Build Windows x64 Release
+        run: cmake --build --preset windows-x64
+
+      - name: Upload Windows x64 binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: immercenary-windows-x64
+          path: |
+            build/windows-x64/immercenary.exe
+            build/windows-x64/*.dll
+
+  android-arm64:
+    name: Android ARM64 APK (Quest 3 & Steam Frame Lepton)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android NDK 29 & Build Tools 36
+        run: |
+          yes | "${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-34" \
+            "build-tools;36.0.0" \
+            "ndk;29.0.14206865" \
+            "cmake;3.22.1"
+
+      - name: Build ARM64 OpenXR APK
+        working-directory: platforms/android
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Upload Quest 3 / Steam Frame APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: immercenary-vr-arm64-apk
+          path: platforms/android/app/build/outputs/apk/debug/app-debug.apk

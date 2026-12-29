@@ -187,6 +187,12 @@ bool XrContext::create_instance() {
     return true;
 }
 
+void XrContext::set_target_120hz(bool enable) {
+    if (target_120hz_ == enable && refresh_rate_hz_ > 0.0f) return;
+    target_120hz_ = enable;
+    configure_display_refresh_rate();
+}
+
 void XrContext::configure_display_refresh_rate() {
 #ifdef XR_FB_display_refresh_rate
     if (!ext_refresh_rate_ || session_ == XR_NULL_HANDLE) return;
@@ -203,18 +209,20 @@ void XrContext::configure_display_refresh_rate() {
     std::vector<float> rates(count, 0.0f);
     if (!XR_SUCCEEDED(pfn_enum(session_, count, &count, rates.data()))) return;
 
-    // Prefer 90 Hz (sweet spot for Quest 3 & Steam Frame battery/clarity), else highest supported >= 72 Hz
+    const float desired = target_120hz_ ? 120.0f : 90.0f;
     float best = rates[0];
+    float best_diff = std::abs(best - desired);
     for (float r : rates) {
-        if (std::abs(r - 90.0f) < 1.0f) {
+        float d = std::abs(r - desired);
+        if (d < best_diff) {
             best = r;
-            break;
+            best_diff = d;
         }
-        if (r > best && r <= 120.5f) best = r;
     }
     if (XR_SUCCEEDED(pfn_req(session_, best))) {
         refresh_rate_hz_ = best;
-        IM_LOGI("OpenXR: requested display refresh rate %.1f Hz", best);
+        IM_LOGI("OpenXR: display refresh rate set to %.1f Hz (120Hz mode=%s)",
+                best, target_120hz_ ? "ON" : "OFF");
     }
 #endif
 }

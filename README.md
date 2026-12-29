@@ -1,3 +1,86 @@
+# ImmercenaryVR
+
+A full **native C++20 decompilation & 6DoF Vulkan 1.1 + OpenXR VR port** of **Immercenary** (Panasonic 3DO, 1995), targeting **Meta Quest 3**, **Valve Steam Frame** (native SteamOS 3 Linux ARM64 & Android 11 Lepton), **Linux x64**, and **Windows x64** (Flatscreen + PCVR).
+
+> **No copyrighted game data or console BIOS files are included in this repository.**
+> You must supply your own legally owned retail 3DO disc image of *Immercenary* (USA or Europe `.bin`/`.img`/`.iso` or extracted disc folder).
+
+## Key Features
+
+- **100% Native C++20 Engine (Zero Emulation)**: Direct native C++20 port of `launchme`, `p`, `p1e`, `CinepakSubroutine`, and `SpeechSubroutine` (`src/`), reading assets directly from retail OperaFS discs via `3dokit`'s C99 media readers (`tdk_opera`, `tdk_cel`, `tdk_stream`).
+- **True 6DoF Vulkan 1.1 + OpenXR VR**:
+  - Full 3D stereographic rendering of the entire 8,463-wall city, animated lakes, 360° scrolling VR cloud dome (`LongCloud.cel` / `StadiumCloud.cel`), 27 animated prop families, and 8-view turntable rithms with expressive combat animations (`stand`, `hit`, `strike`, `special`).
+  - 6DoF tracked hand emitter + aiming laser, diegetic off-hand wrist radar/HUD, 30° comfort snap turning, optional 1995 authentic sliding momentum toggle, and curved 3D floating theater screen for full-motion Cinepak + SDX2 videos and the DOAsys Spire.
+  - Meta Quest 3 Touch, Valve Steam Frame Roy, Valve Index, and KHR Simple OpenXR interaction profiles, plus optional `XR_FB_foveation` + `XR_EXT_eye_gaze_interaction` + `XR_FB_display_refresh_rate`.
+- **Optional 120 FPS High-Refresh Mode**:
+  - Toggleable on the Title Menu (`FPS MODE: 120 HZ` / `90/STD`), via `--120hz` CLI flag, or `F12` on desktop.
+  - Dynamically requests 120 Hz on Meta Quest 3 / Steam Frame via `xrRequestDisplayRefreshRateFB` and switches Desktop Vulkan swapchains between `MAILBOX`/`IMMEDIATE` and `FIFO` while keeping the 1995 fixed-60 Hz simulation deterministic with smooth sub-tick visual interpolation.
+- **Complete Campaign End-to-End**:
+  - All 12 weapons (Standard Laser through SwitchYa), Huffman static extraction, DOA combat loop, 6-slot retail-compatible 512-byte saves, DOAsys Spire talking-head lip-sync (`SpeechSubroutine`), all 9 Lieutenant Boss Encounters (Medusa through Loki, with dedicated arena B3D/B3D2 geometry, floors, animated props, and gimmicks), and `p1e` Final Encounter with all 3 Perfect One forms (`Male`, `Female`, `Robot`) and full ending film chains.
+  - Complete 44.1 kHz stereo audio engine: all 23 retail AIFF/SDX2 sound effects, Cinepak film audio, DOAsys speech audio, and native procedural synthesizers for the Healing Spire & combat ambience.
+
+## Building & Running (Native C++20 / VR)
+
+### Prerequisites
+- CMake 3.22+, Ninja, Clang (Linux) or MSVC 2022 (Windows), Vulkan SDK/headers.
+- GLM, SDL3, and OpenXR Loader are fetched automatically via `FetchContent` if not installed on the system.
+- For Android / Quest 3 / Steam Frame Lepton APK: Java 17 + Android SDK (API 34) + NDK 29.
+
+### Linux x64 (Desktop & PCVR OpenXR)
+```sh
+git clone --recursive https://github.com/ramboCoder965/ImmercenaryVR
+cd ImmercenaryVR
+
+cmake --preset linux-x64-release
+cmake --build --preset linux-x64-release
+
+# Launch into Title Menu (Flatscreen)
+./build/linux-x64-release/immercenary --disc "/path/to/Immercenary.bin"
+
+# Launch in OpenXR PCVR, optional 120 Hz mode, or direct to Overworld
+./build/linux-x64-release/immercenary --disc "/path/to/Immercenary.bin" --vr --120hz
+./build/linux-x64-release/immercenary --disc "/path/to/Immercenary.bin" --direct
+```
+
+### Windows x64 (MSVC Desktop & PCVR OpenXR)
+```powershell
+cmake --preset windows-x64
+cmake --build --preset windows-x64
+.\build\windows-x64\immercenary.exe --disc "C:\path\to\Immercenary.bin" --vr
+```
+
+### Meta Quest 3 & Valve Steam Frame (ARM64 OpenXR APK)
+```sh
+# Build Linux x64 Release + Quest 3 / Steam Frame Lepton ARM64 APK
+./scripts/package_release.sh
+
+# Install onto Quest 3 or Steam Frame (Lepton)
+adb install -r build/dist/android-quest3-steamframe/immercenary-vr-arm64.apk
+
+# Copy your own retail disc image to the headset
+adb push "/path/to/Immercenary.bin" /sdcard/Android/data/org.immercenary.vr/files/immercenary.bin
+```
+
+### Controls
+- **VR (Quest 3 / Steam Frame / PCVR)**: Left stick move, Right stick 30° snap turn, Right trigger fire (6DoF hand aim), Right `A` cycle weapon, Right `B` radar zoom, Left grip sprint, Left Menu pause, Left wrist diegetic HUD & radar.
+- **Desktop**: `WASD` move, Mouse look, `LMB`/`Space` fire, `Q`/`E`/Wheel cycle weapon, `1`/`2`/`3` quick weapon slots, `Tab` radar zoom, `P` pause, `T` DOAsys Spire, `M` authentic 1995 momentum toggle, `F12` toggle 120 FPS mode, `Esc` Title Menu.
+
+### Verification & Test Suite
+```sh
+# Run all 5 native verification & sanitizer suites (requires your retail disc in extracted/ or build/disc-eu-img/)
+cmake --preset linux-x64-asan
+cmake --build --preset linux-x64-asan
+for t in immercenary_tests immercenary_phase2_tests immercenary_phase3_tests immercenary_phase4_tests immercenary_phase5_tests; do
+  ./build/linux-x64-asan/$t
+done
+```
+
+---
+
+## Upstream Research & Documentation (`pc-immercenary`)
+
+This project builds on the reverse-engineering documentation, disc format analysis, and `3dokit` media readers from [vs-sr-dev/pc-immercenary](https://github.com/vs-sr-dev/pc-immercenary) (original README preserved below):
+
 # pc-immercenary
 
 A PC port of **Immercenary** (Panasonic 3DO, 1995, Five Miles Out /

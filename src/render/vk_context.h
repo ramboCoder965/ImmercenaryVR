@@ -49,6 +49,8 @@ public:
                          uint32_t height);
 
     bool recreate_swapchain(uint32_t width, uint32_t height);
+    void set_high_refresh_mode(bool enable);
+    bool high_refresh_mode() const { return high_refresh_mode_; }
     void shutdown();
 
     // Render a desktop swapchain frame with custom 3D draw commands.
@@ -101,6 +103,7 @@ private:
     uint32_t queue_family_index_ = 0;
     bool owns_instance_ = false;
     bool owns_device_ = false;
+    bool high_refresh_mode_ = false;
 
     VkFormat color_format_ = VK_FORMAT_B8G8R8A8_SRGB;
     VkFormat depth_format_ = VK_FORMAT_D32_SFLOAT;

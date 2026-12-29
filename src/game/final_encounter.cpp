@@ -167,11 +167,13 @@ void FinalEncounter::step_form_ai(MoverState& boss, WorldSim& sim) {
 
     boss.alarmed = true;
     boss.invulnerable = false;
+    boss.special_anim_active = false;
     boss.ground_offset = 0.0f;
 
     if (form_cid_ == kCidMale) {
         // PerfectMale (Offense form): relentless crab-rush & high-volume offensive volleys
         boss.gait = 3;
+        boss.special_anim_active = ((now / 90) % 3 == 0);  // periodic pmale.crab rush
         if (now >= boss.boss_ability_tick) {
             boss.boss_ability_tick = now + 75;
             sim.combat().spawn_enemy_shot(sim, boss_mover_idx_, px, py, pz);
@@ -187,9 +189,11 @@ void FinalEncounter::step_form_ai(MoverState& boss, WorldSim& sim) {
             female_melt_state_ = 2;
             female_melt_timer_ = now + 180;  // 0xb4 ticks invulnerable puddle
             boss.invulnerable = true;
+            boss.special_anim_active = true;
             boss.gait = 0;
         } else if (female_melt_state_ == 2) {
             boss.invulnerable = true;
+            boss.special_anim_active = true;
             boss.gait = 0;
             // Regenerate a sliver of Defense while melted
             boss.d = std::min(boss.dmax, boss.d + 0x180);
@@ -225,6 +229,7 @@ void FinalEncounter::step_form_ai(MoverState& boss, WorldSim& sim) {
             };
             if (frame < 16) {
                 boss.ground_offset = kFlipHeights[frame];
+                boss.special_anim_active = true;
                 ++robot_flip_tick_;
             } else {
                 robot_flip_tick_ = -1;

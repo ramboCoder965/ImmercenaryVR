@@ -84,6 +84,46 @@ std::string char_anim_path(int cid, int slot) {
     return {};
 }
 
+// Expressive secondary character animations (hit, strike, special) straight from retail disc
+const char* char_hit_path(int cid) {
+    switch (cid) {
+        case 6:  return "Perfect/Medusa/Medusa.Hit.Anim";
+        case 8:  return "Perfect/Balkan/Balkan.Hit.anim";
+        case 9:  return "Perfect/Silva/Silva.Hit.anim";
+        case 12: return "Perfect/Chameleon/chameleon.Hit.anim";
+        case 13: return "Perfect/Chance/chance.Hit.anim";
+        case 14: return "Perfect/Loki/Loki.Hit.anim";
+        case 15: return "Perfect/Loki/Raven.Hit.anim";
+        default: return nullptr;
+    }
+}
+
+const char* char_strike_path(int cid) {
+    switch (cid) {
+        case 7:  return "Perfect/Tesla/tesla.strike.anim";
+        case 9:  return "Perfect/Silva/silva.punch.anim";
+        case 11: return "Perfect/Riberto/Riberto.Strike.anim";
+        case 12: return "Perfect/Chameleon/chameleon.Strike.anim";
+        case 13: return "Perfect/Chance/chance.stk.anim";
+        case 16: return "Perfect/PerfectOne/Male/pmale.stk.anim";
+        case 17: return "Perfect/PerfectOne/Female/pfemale.strike.anim";
+        case 18: return "Perfect/PerfectOne/Robot/probot.strike.anim";
+        default: return nullptr;
+    }
+}
+
+const char* char_special_path(int cid) {
+    switch (cid) {
+        case 7:  return "Perfect/Tesla/tesla.defend.anim";
+        case 11: return "Perfect/Riberto/Riberto.Defend.anim";
+        case 12: return "Perfect/Chameleon/chameleon.Stealth.anim";
+        case 16: return "Perfect/PerfectOne/Male/pmale.crab.anim";
+        case 17: return "Perfect/PerfectOne/Female/pfemale.melt.anim";
+        case 18: return "Perfect/PerfectOne/Robot/probot.flip.anim";
+        default: return nullptr;
+    }
+}
+
 }  // namespace
 
 bool decode_cel_file(const std::vector<uint8_t>& data,
@@ -300,7 +340,19 @@ bool FloorAssets::load(const OperaVfs& vfs) {
         for (size_t i = 0; i < 4; ++i) lake_frames[i] = near_tiles[9];
     }
 
-    IM_LOGI("FloorAssets: loaded 15 near tiles, 4 lake frames, 256x256 tile map");
+    // 360-degree VR sky / cloud panoramas (LongCloud.cel + Loki StadiumCloud.cel)
+    auto load_single_cel = [&](const char* path, RgbaImage& out) {
+        std::vector<uint8_t> raw;
+        std::vector<RgbaImage> frames;
+        if (vfs.read_file(path, raw) && decode_cel_file(raw, frames) && !frames.empty()) {
+            out = std::move(frames[0]);
+        }
+    };
+    load_single_cel("Perfect/Clouds/LongCloud.cel", long_cloud);
+    load_single_cel("Perfect/Loki/StadiumCloud.cel", stadium_cloud);
+
+    IM_LOGI("FloorAssets: loaded 15 near tiles, 4 lake frames, 256x256 tile map, clouds(%dx%d, %dx%d)",
+            long_cloud.w, long_cloud.h, stadium_cloud.w, stadium_cloud.h);
     return true;
 }
 
@@ -334,8 +386,9 @@ bool OverworldSprites::load(const OperaVfs& vfs) {
         }
     }
 
-    // 3. Overworld character animations (load Goner + tier leaders 0..5 + Silva 9 + lieutenants)
+    // 3. Overworld & Boss character animations (run, stand, hit, strike, special)
     int char_loaded = 0;
+    int extra_loaded = 0;
     for (int cid = 0; cid < 19; ++cid) {
         std::string run_p = char_anim_path(cid, 1);
         if (!run_p.empty() && vfs.read_file(run_p, buf) &&
@@ -344,12 +397,27 @@ bool OverworldSprites::load(const OperaVfs& vfs) {
         }
         std::string stand_p = char_anim_path(cid, 2);
         if (!stand_p.empty() && vfs.read_file(stand_p, buf)) {
-            decode_cel_file(buf, char_stand[static_cast<size_t>(cid)].frames);
+            if (decode_cel_file(buf, char_stand[static_cast<size_t>(cid)].frames)) ++extra_loaded;
+        }
+        if (const char* hp = char_hit_path(cid)) {
+            if (vfs.read_file(hp, buf) && decode_cel_file(buf, char_hit[static_cast<size_t>(cid)].frames)) {
+                ++extra_loaded;
+            }
+        }
+        if (const char* sp = char_strike_path(cid)) {
+            if (vfs.read_file(sp, buf) && decode_cel_file(buf, char_strike[static_cast<size_t>(cid)].frames)) {
+                ++extra_loaded;
+            }
+        }
+        if (const char* xp = char_special_path(cid)) {
+            if (vfs.read_file(xp, buf) && decode_cel_file(buf, char_special[static_cast<size_t>(cid)].frames)) {
+                ++extra_loaded;
+            }
         }
     }
 
-    IM_LOGI("OverworldSprites: %zu static objects, %d prop anims, %d character run sets",
-            static_near.size(), prop_loaded, char_loaded);
+    IM_LOGI("OverworldSprites: %zu static objects, %d prop anims, %d character run sets, %d extra combat anim sets",
+            static_near.size(), prop_loaded, char_loaded, extra_loaded);
     return !static_near.empty() && prop_loaded > 0 && char_loaded > 0;
 }
 

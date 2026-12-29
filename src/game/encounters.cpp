@@ -12,7 +12,8 @@ namespace {
 constexpr std::array<LieutenantSpec, EncounterManager::kLieutenantCount> kSpecs = {{
     // cid=6, bit 3 (0x008): Medusa — Pyramid arena (b3d2 medusa variant)
     {6, 0x008u, 11, "Medusa",
-     "Perfect/Medusa/MedusaEncounter.B3D", "Perfect/Medusa/MedusaWallCels.Cels", 1,
+     "Perfect/Medusa/MedusaEncounter.B3D", "Perfect/Medusa/MedusaWallCels.Cels",
+     "Perfect/Medusa/pyrfloorDetail.bcel", "Perfect/Medusa/waterfall.anim", 1,
      ArenaB3DFormat::B3D2Medusa,
      -124, 124, -124, 124,
      0.0f, -88.0f, 90.0f,
@@ -21,7 +22,8 @@ constexpr std::array<LieutenantSpec, EncounterManager::kLieutenantCount> kSpecs 
 
     // cid=7, bit 4 (0x010): Tesla — Power Plant arena (b3d1, 24 wall cels = 8x3 mips)
     {7, 0x010u, 10, "Tesla",
-     "Perfect/Tesla/TeslaEncounter.B3D", "Perfect/Tesla/TeslaWallCels.Cels", 3,
+     "Perfect/Tesla/TeslaEncounter.B3D", "Perfect/Tesla/TeslaWallCels.Cels",
+     "Perfect/Tesla/FloorFar.cel", "Perfect/Tesla/plasma.anim", 3,
      ArenaB3DFormat::B3D1Standard,
      -1420, -1136, 1924, 2048,
      -1370.0f, 1986.0f, 0.0f,
@@ -30,7 +32,8 @@ constexpr std::array<LieutenantSpec, EncounterManager::kLieutenantCount> kSpecs 
 
     // cid=8, bit 5 (0x020): Balkan — Scrapyard basketball court (b3d1 props + perimeter walls)
     {8, 0x020u, 9, "Balkan",
-     "Perfect/Balkan/balkanencounter.B3D", "Perfect/Balkan/BalkanCels.Cels", 1,
+     "Perfect/Balkan/balkanencounter.B3D", "Perfect/Balkan/BalkanCels.Cels",
+     "Perfect/Balkan/BalkanCels.Cels", "Perfect/Balkan/torch4.anim", 1,
      ArenaB3DFormat::B3D1WithPerimeter,
      -124, 124, -124, 124,
      0.0f, -92.0f, 90.0f,
@@ -39,7 +42,7 @@ constexpr std::array<LieutenantSpec, EncounterManager::kLieutenantCount> kSpecs 
 
     // cid=9, bit 6 (0x040): Silva — Overworld ambush in her patrol territory (no instanced B3D!)
     {9, 0x040u, 8, "Silva",
-     "", "", 1,
+     "", "", "", "", 1,
      ArenaB3DFormat::OverworldInPlace,
      -1948, 2146, -1483, 2611,
      -126.0f, 860.0f, 90.0f,
@@ -48,7 +51,8 @@ constexpr std::array<LieutenantSpec, EncounterManager::kLieutenantCount> kSpecs 
 
     // cid=10, bit 7 (0x080): Fly — Aerial torus arena (b3d1, +4.0 ground offset)
     {10, 0x080u, 7, "Fly",
-     "Perfect/Fly/flyencounter.B3D", "Perfect/Fly/FlyWallCels.Cels", 1,
+     "Perfect/Fly/flyencounter.B3D", "Perfect/Fly/FlyWallCels.Cels",
+     "Perfect/Fly/Torus1aNear.bcel", "", 1,
      ArenaB3DFormat::B3D1Standard,
      -1356, -1068, -1048, -794,
      -1295.0f, -920.0f, 0.0f,
@@ -57,7 +61,8 @@ constexpr std::array<LieutenantSpec, EncounterManager::kLieutenantCount> kSpecs 
 
     // cid=11, bit 8 (0x100): Riberto — Clockwork funhouse (b3d2)
     {11, 0x100u, 6, "Riberto",
-     "Perfect/Riberto/RibertoEncounter.B3D", "Perfect/Riberto/RibertoWallCels.Cels", 1,
+     "Perfect/Riberto/RibertoEncounter.B3D", "Perfect/Riberto/RibertoWallCels.Cels",
+     "Perfect/Riberto/floorNear.cel", "Perfect/Riberto/gears.anim", 1,
      ArenaB3DFormat::B3D2Standard,
      -124, 124, -124, 124,
      0.0f, -90.0f, 90.0f,
@@ -66,7 +71,8 @@ constexpr std::array<LieutenantSpec, EncounterManager::kLieutenantCount> kSpecs 
 
     // cid=12, bit 9 (0x200): Chameleon — Mansion stealth arena (b3d2)
     {12, 0x200u, 5, "Chameleon",
-     "Perfect/Chameleon/ChameleonEncounter.B3D", "Perfect/Chameleon/ChameleonWallCels.cels", 1,
+     "Perfect/Chameleon/ChameleonEncounter.B3D", "Perfect/Chameleon/ChameleonWallCels.cels",
+     "Perfect/Chameleon/FloorNear.cel", "Perfect/Chameleon/fireplace.anim", 1,
      ArenaB3DFormat::B3D2Standard,
      -124, 124, -124, 124,
      0.0f, -90.0f, 90.0f,
@@ -75,7 +81,8 @@ constexpr std::array<LieutenantSpec, EncounterManager::kLieutenantCount> kSpecs 
 
     // cid=13, bit 10 (0x400): Chance — Cathedral arena (b3d1)
     {13, 0x400u, 4, "Chance",
-     "Perfect/Chance/chanceencounter.B3D", "Perfect/Chance/ChanceWallCels.Cels", 1,
+     "Perfect/Chance/chanceencounter.B3D", "Perfect/Chance/ChanceWallCels.Cels",
+     "Perfect/Chance/ChmainNear.bcel", "Perfect/Chance/potflame.anim", 1,
      ArenaB3DFormat::B3D1Standard,
      -822, -435, -94, 232,
      -740.0f, 70.0f, 0.0f,
@@ -84,7 +91,8 @@ constexpr std::array<LieutenantSpec, EncounterManager::kLieutenantCount> kSpecs 
 
     // cid=14, bit 11 (0x800): Loki — Stadium hub (b3d1, unlocked after all 8 lieutenants defeated)
     {14, 0x800u, 3, "Loki",
-     "Perfect/Loki/LokiEncounter.B3D", "Perfect/Loki/LokiWallCels.Cels", 1,
+     "Perfect/Loki/LokiEncounter.B3D", "Perfect/Loki/LokiWallCels.Cels",
+     "Perfect/Loki/AllFloorPatterns.1", "Perfect/Loki/flag.anim", 1,
      ArenaB3DFormat::B3D1Standard,
      -208, 204, -196, 194,
      0.0f, -150.0f, 90.0f,
@@ -115,7 +123,10 @@ bool EncounterManager::lieutenant_gone(int cid, uint32_t flags) {
     return (flags & (1u << static_cast<unsigned>(cid - 3))) == 0;
 }
 
-bool EncounterManager::load_arena_assets(int cid, const OperaVfs& vfs, WorldB3D& out_b3d, WorldCelBank& out_cels) {
+bool EncounterManager::load_arena_assets(int cid, const OperaVfs& vfs, WorldB3D& out_b3d, WorldCelBank& out_cels,
+                                         RgbaImage* out_floor, std::vector<RgbaImage>* out_prop) {
+    if (out_floor) *out_floor = {};
+    if (out_prop) out_prop->clear();
     const LieutenantSpec* sp = spec_for_cid(cid);
     if (!sp) return false;
     if (sp->format == ArenaB3DFormat::OverworldInPlace) {
@@ -159,6 +170,22 @@ bool EncounterManager::load_arena_assets(int cid, const OperaVfs& vfs, WorldB3D&
         IM_LOGE("EncounterManager: failed to load wall cels for %s (%s)", sp->name, sp->wall_cels);
         return false;
     }
+
+    // Load dedicated boss arena floor texture (optional per arena)
+    if (out_floor && sp->floor_cel && sp->floor_cel[0]) {
+        std::vector<uint8_t> raw;
+        std::vector<RgbaImage> frames;
+        if (vfs.read_file(sp->floor_cel, raw) && decode_cel_file(raw, frames) && !frames.empty()) {
+            *out_floor = std::move(frames[0]);
+        }
+    }
+    // Load signature boss arena animated prop (waterfall, plasma, torch, gears, fireplace, flame, flag)
+    if (out_prop && sp->prop_anim && sp->prop_anim[0]) {
+        std::vector<uint8_t> raw;
+        if (vfs.read_file(sp->prop_anim, raw)) {
+            decode_cel_file(raw, *out_prop);
+        }
+    }
     return true;
 }
 
@@ -167,7 +194,7 @@ bool EncounterManager::start_encounter(int cid, const OperaVfs& vfs, WorldSim& s
     const LieutenantSpec* sp = spec_for_cid(cid);
     if (!sp) return false;
 
-    if (!load_arena_assets(cid, vfs, arena_b3d_, arena_cels_)) {
+    if (!load_arena_assets(cid, vfs, arena_b3d_, arena_cels_, &arena_floor_tex_, &arena_prop_frames_)) {
         return false;
     }
 
@@ -248,6 +275,7 @@ void EncounterManager::step_boss_gimmick(MoverState& boss, WorldSim& sim, const 
     boss.alarmed = true;
     boss.invulnerable = false;
     boss.cloaked = false;
+    boss.special_anim_active = false;
 
     switch (spec_->cid) {
         case 6: {  // MEDUSA: pyramid doors & frost bolts
@@ -266,6 +294,7 @@ void EncounterManager::step_boss_gimmick(MoverState& boss, WorldSim& sim, const 
             uint64_t cycle = elapsed % 300;
             if (cycle >= 210 && cycle < 270) {
                 boss.invulnerable = true;
+                boss.special_anim_active = true;
                 boss.gait = 0;
                 // Slowly recharge slight Defense while shielded
                 boss.d = std::min(boss.dmax, boss.d + 0x200);
@@ -327,7 +356,10 @@ void EncounterManager::step_boss_gimmick(MoverState& boss, WorldSim& sim, const 
                 boss.gait = 3;
             } else {
                 boss.ground_offset = 0.0f;
-                if (cycle >= 145) boss.invulnerable = true;
+                if (cycle >= 145) {
+                    boss.invulnerable = true;
+                    boss.special_anim_active = true;
+                }
             }
             break;
         }
@@ -335,6 +367,7 @@ void EncounterManager::step_boss_gimmick(MoverState& boss, WorldSim& sim, const 
             uint64_t cycle = elapsed % 260;
             if (cycle >= 100 && cycle < 190) {
                 boss.cloaked = true;
+                boss.special_anim_active = true;
                 boss.gait = 3;
             } else if (cycle == 190) {
                 // Decloak ambush shot!

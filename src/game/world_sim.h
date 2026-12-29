@@ -80,11 +80,14 @@ struct MoverState {
     uint64_t next_shoot_tick = 0;
     int goner_doa_kind = 1;          // 1=A, 2=O, 3=D bonus on Goner Huffman
 
-    // Phase 4 Boss / Final Encounter state
+    // Phase 4/5 Boss, Final Encounter & Expressive Animation state
     bool invulnerable = false;       // Tesla/Balkan shield, PerfectFemale melt puddle
     bool cloaked = false;            // Chameleon stealth cloak
     int boss_phase = 0;              // Multi-phase encounter state (bits 24-25 in p1e)
     uint64_t boss_ability_tick = 0;  // Next special-attack/gimmick tick
+    uint64_t hit_anim_until_tick = 0;
+    uint64_t strike_anim_until_tick = 0;
+    bool special_anim_active = false;  // Crab/melt/flip/defend/stealth active
 };
 
 struct CrowdCenter {

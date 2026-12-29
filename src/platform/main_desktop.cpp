@@ -53,6 +53,7 @@ int main(int argc, char** argv) {
     bool check_only = false;
     bool smoke_load = false;
     bool start_direct = false;
+    bool mode_120hz = false;
 
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--disc") == 0 && i + 1 < argc) {
@@ -63,12 +64,14 @@ int main(int argc, char** argv) {
             vr_mode = false;
         } else if (std::strcmp(argv[i], "--direct") == 0) {
             start_direct = true;
+        } else if (std::strcmp(argv[i], "--120hz") == 0) {
+            mode_120hz = true;
         } else if (std::strcmp(argv[i], "--check-disc") == 0) {
             check_only = true;
         } else if (std::strcmp(argv[i], "--smoke-load") == 0) {
             smoke_load = true;
         } else if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0) {
-            IM_LOGI("Usage: immercenary [--disc PATH] [--flat | --vr] [--direct] [--check-disc] [--smoke-load]");
+            IM_LOGI("Usage: immercenary [--disc PATH] [--flat | --vr] [--direct] [--120hz] [--check-disc] [--smoke-load]");
             return 0;
         }
     }
@@ -86,6 +89,7 @@ int main(int argc, char** argv) {
         IM_LOGE("Failed to load overworld assets from disc.");
         return 1;
     }
+    app.shell().set_high_refresh_120hz(mode_120hz);
 
     if (smoke_load) {
         im::PlayerInput in{};
@@ -141,6 +145,7 @@ int main(int argc, char** argv) {
             fe.next_page = in.toggle_map;
 
             float alpha = xr.is_focused() ? app.update(dt, in, fe) : 0.0f;
+            xr.set_target_120hz(app.shell().high_refresh_120hz());
             app.sync_gpu_world(vk);
             if (!xr.render_world_frame(vk, &app.renderer(), &app.hud(), &app.frontend(),
                                        &app.shell(), &app.film(), &app.doasys(),
@@ -250,6 +255,10 @@ int main(int argc, char** argv) {
                         case SDL_SCANCODE_P: in.toggle_pause = true; break;
                         case SDL_SCANCODE_TAB: in.toggle_map = true; break;
                         case SDL_SCANCODE_T: app.enter_doasys_spire(); break;
+                        case SDL_SCANCODE_F12:
+                            app.shell().toggle_high_refresh_120hz();
+                            IM_LOGI("120 FPS Mode: %s", app.shell().high_refresh_120hz() ? "ON" : "OFF");
+                            break;
                         case SDL_SCANCODE_M:
                             authentic_momentum = !authentic_momentum;
                             IM_LOGI("Movement mode: %s", authentic_momentum ? "Authentic 3DO Momentum" : "Direct Locomotion");
@@ -354,6 +363,7 @@ int main(int argc, char** argv) {
         }
 
         float alpha = app.update(dt, in, fe);
+        vk.set_high_refresh_mode(app.shell().high_refresh_120hz());
         app.sync_gpu_world(vk);
         const float clear_sky[4] = {0.02f, 0.03f, 0.07f, 1.0f};
 

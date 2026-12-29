@@ -34,6 +34,8 @@ struct LieutenantSpec {
     const char* name = "";
     const char* arena_b3d = "";       // VFS path (empty for Silva)
     const char* wall_cels = "";       // VFS path (empty for Silva)
+    const char* floor_cel = "";       // Dedicated boss arena floor texture
+    const char* prop_anim = "";       // Signature boss arena animated prop
     int wall_cel_stride = 1;          // 3 for TeslaWallCels (8x3 mips)
     ArenaB3DFormat format = ArenaB3DFormat::B3D1Standard;
     int32_t arena_min_x = -128, arena_max_x = 128;
@@ -75,11 +77,17 @@ public:
 
     const WorldB3D& arena_b3d() const { return arena_b3d_; }
     const WorldCelBank& arena_cels() const { return arena_cels_; }
+    const RgbaImage* arena_floor_tex() const {
+        return (active_ && arena_floor_tex_.w > 0 && !arena_floor_tex_.rgba.empty()) ? &arena_floor_tex_ : nullptr;
+    }
+    const std::vector<RgbaImage>& arena_prop_frames() const { return arena_prop_frames_; }
+    bool is_loki_stadium() const { return active_ && spec_ && spec_->cid == 14; }
     int boss_mover_index() const { return boss_mover_idx_; }
     int ally_mover_index() const { return ally_mover_idx_; }
 
-    // Helper for tests & verification: load any lieutenant's arena B3D + WallCels standalone.
-    static bool load_arena_assets(int cid, const OperaVfs& vfs, WorldB3D& out_b3d, WorldCelBank& out_cels);
+    // Helper for tests & verification: load any lieutenant's arena B3D + WallCels + Floor/Prop standalone.
+    static bool load_arena_assets(int cid, const OperaVfs& vfs, WorldB3D& out_b3d, WorldCelBank& out_cels,
+                                  RgbaImage* out_floor = nullptr, std::vector<RgbaImage>* out_prop = nullptr);
 
 private:
     void step_boss_gimmick(MoverState& boss, WorldSim& sim, const RadarMaps& radar);
@@ -88,6 +96,8 @@ private:
     const LieutenantSpec* spec_ = nullptr;
     WorldB3D arena_b3d_{};
     WorldCelBank arena_cels_{};
+    RgbaImage arena_floor_tex_{};
+    std::vector<RgbaImage> arena_prop_frames_;
 
     int boss_mover_idx_ = -1;
     int ally_mover_idx_ = -1;  // Raven during Loki encounter

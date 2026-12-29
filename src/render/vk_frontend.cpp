@@ -329,45 +329,47 @@ void VkFrontend::render_title_menu(const GameShell& shell, const FontBank& fonts
         blit_scaled(title_screen_, 0, 0, kW, kH);
     }
 
-    // Translucent right-hand menu panel matching 0x0037c0 coordinates (x=167..304, y=58..185)
-    fill_rect(152, 48, 160, 144, 6, 14, 26, 210);
-    stroke_rect(152, 48, 160, 144, 65, 210, 245, 240);
+    // Translucent right-hand menu panel matching 0x0037c0 coordinates (expanded cleanly for 7 items)
+    fill_rect(150, 42, 164, 158, 6, 14, 26, 210);
+    stroke_rect(150, 42, 164, 158, 65, 210, 245, 240);
 
     const ImmerFont& mf = fonts.menu2.is_loaded() ? fonts.menu2 : fonts.menu;
     const ImmerFont& sm = fonts.mon8.is_loaded() ? fonts.mon8 : fonts.mon6;
     const auto& loc = Localization::instance();
 
-    // 6 items: 5 original (New Jump, Resume, Save..., Load..., Practice) + Language toggle
-    const char* items[6] = {
+    // 7 items: 5 original + Language toggle + Optional 120 FPS mode
+    const char* items[7] = {
         loc.resolve("menu.new_jump", "New Jump"),
         loc.resolve("menu.resume", "Resume"),
         loc.resolve("menu.save", "Save..."),
         loc.resolve("menu.load", "Load..."),
         loc.resolve("menu.practice", "Practice"),
         loc.language_label(),
+        shell.high_refresh_120hz() ? "FPS MODE: 120 HZ" : "FPS MODE: 90/STD",
     };
-    bool enabled[6] = {
+    bool enabled[7] = {
         true,
         shell.in_active_game(),
         shell.in_active_game(),
         shell.any_save_exists(),
         shell.practice_unlocked(),
         true,
+        true,
     };
 
-    for (int i = 0; i < 6; ++i) {
-        int y = 58 + i * 20;
+    for (int i = 0; i < 7; ++i) {
+        int y = 50 + i * 20;
         bool sel = (shell.menu_cursor() == i);
         if (sel) {
-            fill_rect(158, y - 2, 148, 17, 24, 92, 130, 225);
-            stroke_rect(158, y - 2, 148, 17, 105, 245, 255, 255);
+            fill_rect(156, y - 2, 152, 17, 24, 92, 130, 225);
+            stroke_rect(156, y - 2, 152, 17, 105, 245, 255, 255);
         }
         uint8_t r = sel ? 255 : (enabled[i] ? 150 : 80);
         uint8_t g = sel ? 250 : (enabled[i] ? 225 : 100);
         uint8_t b = sel ? 190 : (enabled[i] ? 245 : 115);
-        int x = enabled[i] ? 166 : 178;
-        if (i == 5) {
-            sm.draw_text(canvas_.data(), kW, kH, 164, y + 2, items[i], r, g, b);
+        int x = enabled[i] ? 164 : 176;
+        if (i >= 5) {
+            sm.draw_text(canvas_.data(), kW, kH, 162, y + 2, items[i], r, g, b);
         } else {
             mf.draw_text(canvas_.data(), kW, kH, x, y, items[i], r, g, b);
         }

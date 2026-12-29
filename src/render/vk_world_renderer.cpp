@@ -22,7 +22,7 @@ struct FxPushConstants {
     glm::mat4 view_proj;
 };
 
-constexpr size_t kMaxFloorQuads = 41 * 41;
+constexpr size_t kMaxFloorQuads = 41 * 41 + 32;  // 35x35 floor patch + 24-segment 360-deg VR sky ring
 constexpr size_t kMaxSpriteQuads = 2048;
 constexpr size_t kMaxFxVerts = 16384;
 constexpr size_t kMaxFxInds = 32768;
@@ -492,9 +492,19 @@ bool VkWorldRenderer::create_fx_pipeline(VkContext& vk) {
 }
 
 void VkWorldRenderer::rebuild_wall_atlas_and_mesh(VkContext& vk, const WorldB3D& world,
-                                                  const WorldCelBank& bank, const FloorAssets& floor) {
+                                                  const WorldCelBank& bank, const FloorAssets& floor,
+                                                  const RgbaImage* override_floor_tex,
+                                                  bool use_stadium_cloud,
+                                                  const std::vector<RgbaImage>* arena_prop_frames) {
     wall_rects_.clear();
     wall_index_count_ = 0;
+    override_floor_rect_ = {};
+    cloud_rect_ = {};
+    stadium_cloud_rect_ = {};
+    arena_prop_rects_.clear();
+    arena_prop_index_start_ = 0;
+    arena_prop_index_count_ = 0;
+    use_stadium_cloud_ = use_stadium_cloud;
 
     TextureAtlas wf_atlas(4096, 4096);
     fallback_rect_ = wf_atlas.add_solid(120, 128, 145, 255);
@@ -504,6 +514,22 @@ void VkWorldRenderer::rebuild_wall_atlas_and_mesh(VkContext& vk, const WorldB3D&
     }
     for (int i = 0; i < 4; ++i) {
         lake_rects_[static_cast<size_t>(i)] = wf_atlas.add(floor.lake_frames[static_cast<size_t>(i)]);
+    }
+    if (override_floor_tex && override_floor_tex->w > 0 && !override_floor_tex->rgba.empty()) {
+        override_floor_rect_ = wf_atlas.add(*override_floor_tex);
+    }
+    if (floor.long_cloud.w > 0 && !floor.long_cloud.rgba.empty()) {
+        cloud_rect_ = wf_atlas.add(floor.long_cloud);
+    }
+    if (floor.stadium_cloud.w > 0 && !floor.stadium_cloud.rgba.empty()) {
+        stadium_cloud_rect_ = wf_atlas.add(floor.stadium_cloud);
+    }
+    if (arena_prop_frames && !arena_prop_frames->empty()) {
+        size_t step = (arena_prop_frames->size() > 12) ? (arena_prop_frames->size() / 12) : 1;
+        for (size_t i = 0; i < arena_prop_frames->size(); i += step) {
+            AtlasRect r = wf_atlas.add((*arena_prop_frames)[i]);
+            if (r.valid) arena_prop_rects_.push_back(r);
+        }
     }
 
     std::set<int> needed_ids;
@@ -586,53 +612,87 @@ void VkWorldRenderer::rebuild_wall_atlas_and_mesh(VkContext& vk, const WorldB3D&
 bool VkWorldRenderer::reload_world_geometry(VkContext& vk,
                                             const WorldB3D& world,
                                             const WorldCelBank& bank,
-                                            const FloorAssets& floor) {
+                                            const FloorAssets& floor,
+                                            const RgbaImage* override_floor_tex,
+                                            bool use_stadium_cloud,
+                                            const std::vector<RgbaImage>* arena_prop_frames) {
     if (vk.device() == VK_NULL_HANDLE || pipeline_ == VK_NULL_HANDLE) return false;
     vkDeviceWaitIdle(vk.device());
     destroy_buffer(vk, wall_vb_);
     destroy_buffer(vk, wall_ib_);
     destroy_texture(vk, wall_floor_tex_, true);  // reuse existing descriptor set!
-    rebuild_wall_atlas_and_mesh(vk, world, bank, floor);
+    rebuild_wall_atlas_and_mesh(vk, world, bank, floor, override_floor_tex, use_stadium_cloud, arena_prop_frames);
     return true;
 }
 
 void VkWorldRenderer::build_static_walls(VkContext& vk, const WorldB3D& world, const WorldCelBank& bank,
                                          const FloorAssets& floor, const OverworldSprites& sprites) {
-    rebuild_wall_atlas_and_mesh(vk, world, bank, floor);
+    rebuild_wall_atlas_and_mesh(vk, world, bank, floor, nullptr, false);
 
     TextureAtlas sp_atlas(4096, 4096);
     static_obj_rects_.resize(sprites.static_near.size());
     for (size_t i = 0; i < 27; ++i) prop_anim_rects_[i].resize(sprites.prop_anims[i].frames.size());
-    for (size_t cid = 0; cid < 19; ++cid) char_run_rects_[cid].resize(sprites.char_run[cid].frames.size());
+    for (size_t cid = 0; cid < 19; ++cid) {
+        char_run_rects_[cid].resize(sprites.char_run[cid].frames.size());
+        char_stand_rects_[cid].resize(sprites.char_stand[cid].frames.size());
+        char_hit_rects_[cid].resize(sprites.char_hit[cid].frames.size());
+        char_strike_rects_[cid].resize(sprites.char_strike[cid].frames.size());
+        char_special_rects_[cid].resize(sprites.char_special[cid].frames.size());
+    }
 
     struct SpriteEntry {
         const RgbaImage* img;
         AtlasRect* dst;
     };
-    std::vector<SpriteEntry> sp_list;
+    std::vector<SpriteEntry> primary_list;
     for (size_t i = 0; i < sprites.static_near.size(); ++i) {
-        sp_list.push_back({&sprites.static_near[i], &static_obj_rects_[i]});
+        primary_list.push_back({&sprites.static_near[i], &static_obj_rects_[i]});
     }
     for (size_t i = 0; i < 27; ++i) {
         const auto& frames = sprites.prop_anims[i].frames;
         for (size_t f = 0; f < frames.size(); ++f) {
-            sp_list.push_back({&frames[f], &prop_anim_rects_[i][f]});
+            primary_list.push_back({&frames[f], &prop_anim_rects_[i][f]});
         }
     }
     for (size_t cid = 0; cid < 19; ++cid) {
         const auto& frames = sprites.char_run[cid].frames;
         for (size_t f = 0; f < frames.size(); ++f) {
-            sp_list.push_back({&frames[f], &char_run_rects_[cid][f]});
+            primary_list.push_back({&frames[f], &char_run_rects_[cid][f]});
         }
     }
-    std::sort(sp_list.begin(), sp_list.end(),
+    std::sort(primary_list.begin(), primary_list.end(),
               [](const SpriteEntry& a, const SpriteEntry& b) { return a.img->h > b.img->h; });
-    int packed_sprites = 0;
-    for (const auto& se : sp_list) {
+    int packed_primary = 0;
+    for (const auto& se : primary_list) {
         *se.dst = sp_atlas.add(*se.img);
-        if (se.dst->valid) ++packed_sprites;
+        if (se.dst->valid) ++packed_primary;
     }
-    IM_LOGI("Packed %d/%zu sprite frames into 4096x4096 sprite atlas", packed_sprites, sp_list.size());
+
+    // Pack secondary expressive combat animations (stand, hit, strike, special) into remaining atlas space
+    std::vector<SpriteEntry> extra_list;
+    auto queue_extra = [&](const std::array<SpriteAnim, 19>& src, std::array<std::vector<AtlasRect>, 19>& dst) {
+        for (size_t cid = 0; cid < 19; ++cid) {
+            const auto& frames = src[cid].frames;
+            // Sample up to 8 key frames per anim so all 19 characters get expressive states within 4096x4096
+            size_t step = (frames.size() > 8) ? (frames.size() / 8) : 1;
+            for (size_t f = 0; f < frames.size(); f += step) {
+                extra_list.push_back({&frames[f], &dst[cid][f]});
+            }
+        }
+    };
+    queue_extra(sprites.char_special, char_special_rects_);
+    queue_extra(sprites.char_strike, char_strike_rects_);
+    queue_extra(sprites.char_hit, char_hit_rects_);
+    queue_extra(sprites.char_stand, char_stand_rects_);
+    std::sort(extra_list.begin(), extra_list.end(),
+              [](const SpriteEntry& a, const SpriteEntry& b) { return a.img->h > b.img->h; });
+    int packed_extra = 0;
+    for (const auto& se : extra_list) {
+        *se.dst = sp_atlas.add(*se.img);
+        if (se.dst->valid) ++packed_extra;
+    }
+    IM_LOGI("Packed %d/%zu primary + %d/%zu expressive combat sprite frames into 4096x4096 atlas",
+            packed_primary, primary_list.size(), packed_extra, extra_list.size());
     upload_atlas(vk, sp_atlas, sprite_tex_);
 }
 
@@ -894,8 +954,10 @@ void VkWorldRenderer::prepare_frame(const WorldB3D& world,
             uint8_t tile = floor.tile_at_world(x0 + 8.0f, y0 + 8.0f);
             if (tile >= 15) continue;
 
-            const AtlasRect& r = (tile == 9) ? lake_rects_[static_cast<size_t>(lake_phase & 3)]
-                                             : floor_rects_[tile];
+            const AtlasRect& r = override_floor_rect_.valid
+                                     ? override_floor_rect_
+                                     : ((tile == 9) ? lake_rects_[static_cast<size_t>(lake_phase & 3)]
+                                                    : floor_rects_[tile]);
             if (!r.valid) continue;
 
             glm::vec3 p0 = world_to_vk(x0, y0, 0.0f);
@@ -916,8 +978,92 @@ void VkWorldRenderer::prepare_frame(const WorldB3D& world,
             floor_inds_cpu_.push_back(base + 3);
         }
     }
+
+    // 1b. 360-degree VR Scrolling Cloud Dome (LongCloud.cel / Loki StadiumCloud.cel)
+    const AtlasRect& sky_r = (use_stadium_cloud_ && stadium_cloud_rect_.valid) ? stadium_cloud_rect_ : cloud_rect_;
+    if (sky_r.valid) {
+        constexpr int kSkySegs = 24;
+        constexpr float kSkyRadius = 195.0f;
+        constexpr float kSkyBotZ = 22.0f;
+        constexpr float kSkyTopZ = 98.0f;
+        constexpr float kTwoPi = 6.28318530718f;
+        float drift = static_cast<float>(std::fmod(t_sec * 0.015, 1.0));
+        for (int i = 0; i < kSkySegs; ++i) {
+            float a0 = (static_cast<float>(i) / kSkySegs + drift) * kTwoPi;
+            float a1 = (static_cast<float>(i + 1) / kSkySegs + drift) * kTwoPi;
+            float wx0 = px + std::cos(a0) * kSkyRadius;
+            float wy0 = py + std::sin(a0) * kSkyRadius;
+            float wx1 = px + std::cos(a1) * kSkyRadius;
+            float wy1 = py + std::sin(a1) * kSkyRadius;
+
+            // Tile the cloud strip 4 times around the 360-deg horizon
+            float t0 = std::fmod(static_cast<float>(i) * (4.0f / kSkySegs), 1.0f);
+            float t1 = t0 + (4.0f / kSkySegs);
+            if (t1 > 1.0f) t1 = 1.0f;
+            float u0 = sky_r.u0 + (sky_r.u1 - sky_r.u0) * t0;
+            float u1 = sky_r.u0 + (sky_r.u1 - sky_r.u0) * t1;
+
+            glm::vec3 bl = world_to_vk(wx0, wy0, kSkyBotZ);
+            glm::vec3 br = world_to_vk(wx1, wy1, kSkyBotZ);
+            glm::vec3 tr = world_to_vk(wx1, wy1, kSkyTopZ);
+            glm::vec3 tl = world_to_vk(wx0, wy0, kSkyTopZ);
+
+            uint32_t base = static_cast<uint32_t>(floor_verts_cpu_.size());
+            floor_verts_cpu_.push_back({{tl.x, tl.y, tl.z}, {u0, sky_r.v0}, 0.85f, 1.0f});
+            floor_verts_cpu_.push_back({{tr.x, tr.y, tr.z}, {u1, sky_r.v0}, 0.85f, 1.0f});
+            floor_verts_cpu_.push_back({{br.x, br.y, br.z}, {u1, sky_r.v1}, 0.85f, 1.0f});
+            floor_verts_cpu_.push_back({{bl.x, bl.y, bl.z}, {u0, sky_r.v1}, 0.85f, 1.0f});
+            floor_inds_cpu_.push_back(base + 0);
+            floor_inds_cpu_.push_back(base + 1);
+            floor_inds_cpu_.push_back(base + 2);
+            floor_inds_cpu_.push_back(base + 0);
+            floor_inds_cpu_.push_back(base + 2);
+            floor_inds_cpu_.push_back(base + 3);
+        }
+    }
     floor_index_count_ = static_cast<uint32_t>(floor_inds_cpu_.size());
-    if (floor_index_count_ > 0 && floor_vb_.mapped && floor_ib_.mapped &&
+    arena_prop_index_start_ = floor_index_count_;
+    arena_prop_index_count_ = 0;
+
+    glm::vec3 right_dir = glm::normalize(glm::vec3(cam_right_horiz.x, 0.0f, cam_right_horiz.z));
+    if (!std::isfinite(right_dir.x)) right_dir = {1.0f, 0.0f, 0.0f};
+    const glm::vec3 up_dir = {0.0f, 1.0f, 0.0f};
+    constexpr float s = WorldSim::kWorldToMeters;
+
+    // 1c. Signature animated boss-arena props (waterfall, plasma, torches, gears, fireplace, flames, flags)
+    if (!arena_prop_rects_.empty()) {
+        size_t fi = static_cast<size_t>(t_sec * 10.0) % arena_prop_rects_.size();
+        const AtlasRect& pr = arena_prop_rects_[fi];
+        if (pr.valid) {
+            constexpr float kPropCoords[4][2] = {{-52.0f, 52.0f}, {52.0f, 52.0f}, {-52.0f, -52.0f}, {52.0f, -52.0f}};
+            constexpr float kPropW = 18.0f;
+            constexpr float kPropH = 26.0f;
+            for (const auto& xy : kPropCoords) {
+                if (floor_verts_cpu_.size() / 4 >= kMaxFloorQuads) break;
+                glm::vec3 base_m = world_to_vk(xy[0], xy[1], 0.0f);
+                float half_w = 0.5f * kPropW * s;
+                float full_h = kPropH * s;
+                glm::vec3 bl = base_m - right_dir * half_w;
+                glm::vec3 br = base_m + right_dir * half_w;
+                glm::vec3 tr = br + up_dir * full_h;
+                glm::vec3 tl = bl + up_dir * full_h;
+                uint32_t base = static_cast<uint32_t>(floor_verts_cpu_.size());
+                floor_verts_cpu_.push_back({{tl.x, tl.y, tl.z}, {pr.u0, pr.v0}, 1.0f, 1.0f});
+                floor_verts_cpu_.push_back({{tr.x, tr.y, tr.z}, {pr.u1, pr.v0}, 1.0f, 1.0f});
+                floor_verts_cpu_.push_back({{br.x, br.y, br.z}, {pr.u1, pr.v1}, 1.0f, 1.0f});
+                floor_verts_cpu_.push_back({{bl.x, bl.y, bl.z}, {pr.u0, pr.v1}, 1.0f, 1.0f});
+                floor_inds_cpu_.push_back(base + 0);
+                floor_inds_cpu_.push_back(base + 1);
+                floor_inds_cpu_.push_back(base + 2);
+                floor_inds_cpu_.push_back(base + 0);
+                floor_inds_cpu_.push_back(base + 2);
+                floor_inds_cpu_.push_back(base + 3);
+            }
+            arena_prop_index_count_ = static_cast<uint32_t>(floor_inds_cpu_.size()) - arena_prop_index_start_;
+        }
+    }
+
+    if (!floor_inds_cpu_.empty() && floor_vb_.mapped && floor_ib_.mapped &&
         floor_verts_cpu_.size() <= kMaxFloorQuads * 4 && floor_inds_cpu_.size() <= kMaxFloorQuads * 6) {
         std::memcpy(floor_vb_.mapped, floor_verts_cpu_.data(), floor_verts_cpu_.size() * sizeof(WorldVertex));
         std::memcpy(floor_ib_.mapped, floor_inds_cpu_.data(), floor_inds_cpu_.size() * sizeof(uint32_t));
@@ -926,11 +1072,6 @@ void VkWorldRenderer::prepare_frame(const WorldB3D& world,
     // 2. Rebuild upright cylindrical billboards (props, trees/items, living movers)
     sprite_verts_cpu_.clear();
     sprite_inds_cpu_.clear();
-
-    glm::vec3 right_dir = glm::normalize(glm::vec3(cam_right_horiz.x, 0.0f, cam_right_horiz.z));
-    if (!std::isfinite(right_dir.x)) right_dir = {1.0f, 0.0f, 0.0f};
-    const glm::vec3 up_dir = {0.0f, 1.0f, 0.0f};
-    constexpr float s = WorldSim::kWorldToMeters;
     const float max_d2 = (sim.draw_distance() + 40.0f) * (sim.draw_distance() + 40.0f);
 
     auto emit_billboard = [&](float wx, float wy, float wz, float w_units, float h_units,
@@ -1014,15 +1155,46 @@ void VkWorldRenderer::prepare_frame(const WorldB3D& world,
         }
         // Chameleon stealth cloak: invisible beyond 45 units, ghostly silhouette up close
         if (m.cloaked && (dx * dx + dy * dy) > 45.0f * 45.0f) continue;
+
+        // Expressive animation state selection: Special -> Hit -> Strike -> Stand -> Run turntable
+        auto pick_valid_anim = [&](const std::vector<AtlasRect>& arr, size_t idx) -> const AtlasRect* {
+            if (arr.empty()) return nullptr;
+            size_t n = arr.size();
+            const AtlasRect& cand = arr[idx % n];
+            if (cand.valid) return &cand;
+            for (const auto& r : arr) {
+                if (r.valid) return &r;
+            }
+            return nullptr;
+        };
+
+        const AtlasRect* chosen_rect = nullptr;
+        const size_t anim_step = static_cast<size_t>(t_sec * 10.0);
+        const size_t cid_u = static_cast<size_t>(m.cid);
+        if (m.special_anim_active) {
+            chosen_rect = pick_valid_anim(char_special_rects_[cid_u], anim_step);
+        } else if (sim.tick_count() < m.hit_anim_until_tick) {
+            chosen_rect = pick_valid_anim(char_hit_rects_[cid_u], anim_step);
+        } else if (sim.tick_count() < m.strike_anim_until_tick) {
+            chosen_rect = pick_valid_anim(char_strike_rects_[cid_u], anim_step);
+        } else if (m.gait == 0) {
+            chosen_rect = pick_valid_anim(char_stand_rects_[cid_u], static_cast<size_t>(view));
+        }
+
         size_t fi = static_cast<size_t>(view * 8 + (m.phase & 7)) % frames.size();
+        const AtlasRect& final_rect = chosen_rect ? *chosen_rect : frames[fi];
         float crop = m.in_lake ? 0.45f : 0.0f;
         float shade = 1.0f;
+        bool bright = m.frozen;
         if (m.cloaked) {
             shade = 0.22f;
+        } else if (sim.tick_count() < m.hit_anim_until_tick) {
+            bright = true;
+            shade = 1.35f;
         } else if (m.frozen || m.stunned) {
             shade = 0.55f + 0.45f * std::sin(static_cast<float>(t_sec) * 14.0f);
         }
-        emit_billboard(mx, my, m.ground_offset, m.width, m.height, frames[fi], mirror, m.frozen, crop, shade);
+        emit_billboard(mx, my, m.ground_offset, m.width, m.height, final_rect, mirror, bright, crop, shade);
     }
 
     sprite_index_count_ = static_cast<uint32_t>(sprite_inds_cpu_.size());
@@ -1077,7 +1249,7 @@ void VkWorldRenderer::record_draw(VkCommandBuffer cb,
         vkCmdDrawIndexed(cb, wall_index_count_, 1, 0, 0, 0);
     }
 
-    // Pass 2: Dynamic Floor Patch + Animated Lake
+    // Pass 2: Dynamic Floor Patch + Animated Lake + 360-deg VR Cloud Dome
     if (floor_index_count_ > 0 && floor_vb_.buffer != VK_NULL_HANDLE && floor_ib_.buffer != VK_NULL_HANDLE) {
         if (wall_index_count_ == 0) {
             vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_,
@@ -1089,6 +1261,15 @@ void VkWorldRenderer::record_draw(VkCommandBuffer cb,
         vkCmdBindVertexBuffers(cb, 0, 1, &floor_vb_.buffer, &zero_off);
         vkCmdBindIndexBuffer(cb, floor_ib_.buffer, 0, VK_INDEX_TYPE_UINT32);
         vkCmdDrawIndexed(cb, floor_index_count_, 1, 0, 0, 0);
+
+        // Pass 2b: Alpha-cutout Boss Arena Signature Props (same atlas & buffers)
+        if (arena_prop_index_count_ > 0) {
+            pc.flags.x = 0.5f;
+            vkCmdPushConstants(cb, pipeline_layout_,
+                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                               0, sizeof(pc), &pc);
+            vkCmdDrawIndexed(cb, arena_prop_index_count_, 1, arena_prop_index_start_, 0, 0);
+        }
     }
 
     // Pass 3: Billboards — Props, Procedural Trees, Item Spawns, Living Movers

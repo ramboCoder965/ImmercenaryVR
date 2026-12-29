@@ -90,10 +90,16 @@ public:
     int stats_page() const { return stats_page_; }
     void set_stats_page(int p) { stats_page_ = p & 1; }
 
+    // Optional 120 FPS high-refresh mode (Quest 3 / Steam Frame 120 Hz + Desktop Mailbox/Immediate)
+    bool high_refresh_120hz() const { return high_refresh_120hz_; }
+    void set_high_refresh_120hz(bool v) { high_refresh_120hz_ = v; }
+    void toggle_high_refresh_120hz() { high_refresh_120hz_ = !high_refresh_120hz_; }
+
 private:
     ShellMode mode_ = ShellMode::TitleMenu;
     bool in_game_ = false;
     bool practice_unlocked_ = true;  // Accessible from menu (and toggleable via classic cheat)
+    bool high_refresh_120hz_ = false;
     int menu_cursor_ = 0;
     bool save_browser_saving_ = false;
     int stats_page_ = 0;
