@@ -168,19 +168,24 @@
   - Persistent `settings.ini` (atomic `.tmp`→rename) + in-game `SETTINGS / VR...` menu (`ShellMode::SettingsMenu`): Language, 120 FPS Mode, Smooth Turn vs 15°/30°/45° Snap Turn, Left-Handed Mode (swaps aim hand, trigger, cyber-arm, and mirrored diegetic wrist HUD), peripheral Motion Comfort Vignette, Haptics toggle, Seated Height Offset, Master Volume, and Authentic 1995 Momentum.
   - Top-center Boss / Perfect One Health & Status Bar (`SHLD`/`CLK`) on HUD & VR wrist display, peripheral radial crimson hit-flash & low-Defense heartbeat pulse (`VkHud::record_draw_eye_effects`), dynamic retail `Intro.music` + `BadSpire` audio during Boss/Final Encounters, and a zero-asset built-in 5×7 font Missing-Disc VR/Desktop setup panel with automatic 2-second disc hot-reload.
   - Added 4th GitHub Actions CI job (`linux-arm64-steamframe` on `ubuntu-24.04-arm`) plus tag-triggered (`v*`) GitHub Release packaging across all 4 platforms.
+- **Custom Android / Quest 3 Adaptive Launcher Icon (`platforms/android/app/src/main/res/`, `AndroidManifest.xml`)**:
+  - Original obsidian & titanium VR visor + glowing cyan/amber spire emblem across all densities (`mdpi`..`xxxhdpi`, round icons, and `432x432` adaptive foreground with `#080C17` background; explicitly un-ignored in `.gitignore`).
 - **Verified**:
   - `-Wall -Wextra`: **0 compiler warnings** across all native sources!
   - **AddressSanitizer + UndefinedBehaviorSanitizer + LeakSanitizer (`linux-x64-asan`)**: ALL 5 test suites (`phase1`..`phase5`) + `--smoke-load --120hz` — **0 errors, 0 UB, 0 leaks**!
   - `./scripts/package_release.sh`: Linux x64 Release + Android ARM64 APK (`immercenary-vr-arm64.apk`, v1.0.0) — **BUILD SUCCESSFUL**!
+  - **GitHub Actions CI (`.github/workflows/build.yml`)**: All 4 platforms green (`Linux x64`, `Linux ARM64 Steam Frame`, `Windows x64 MSVC`, `Android ARM64 APK`).
 
 ---
 
-## 4. Current Status & Optional Next Steps
+## 4. Current Status & Next Steps (Live Quest 3 Playtesting)
 
-All 5 planned phases of the native C++20 decompilation & 6DoF VR port are **COMPLETE and verified under ASan/UBSan + Android ARM64**.
-- **Git remote**: `origin` is `https://github.com/ramboCoder965/ImmercenaryVR.git` (`main` pushed & tracking `origin/main`); `upstream` is `https://github.com/vs-sr-dev/pc-immercenary`.
-- **On-headset testing (when ready)**: Use `scripts/deploy_quest3.sh` (or `adb install -r build/dist/android-quest3-steamframe/immercenary-vr-arm64.apk`) and push your retail disc image to `/sdcard/Android/data/org.immercenary.vr/files/immercenary.bin`.
-- **Steam Frame native Linux ARM64 & Windows x64 binaries**: Presets and toolchain files are ready in `CMakePresets.json` & `cmake/toolchains/` for any host with `aarch64-linux-gnu-g++` / SteamOS ARM64 sysroot or MSVC / MinGW-w64 installed.
+All 5 planned phases + polish + 120 FPS + haptics + comfort settings + launcher icon are **COMPLETE, verified, committed, and pushed to `origin/main`** (`https://github.com/ramboCoder965/ImmercenaryVR.git`; `upstream` is `https://github.com/vs-sr-dev/pc-immercenary`).
+- **Quest 3 (`2G97C5ZH3G00S2`) is deployed and ready to playtest**:
+  - Installed `build/dist/android-quest3-steamframe/immercenary-vr-arm64.apk` (`org.immercenary.vr`, v1.0.0, custom launcher icon).
+  - Pushed retail Europe disc image (741 MB) to `/sdcard/Android/data/org.immercenary.vr/files/immercenary.bin`.
+  - Next session focus: iterate on any live Quest 3 VR feedback (scale, comfort, wrist HUD ergonomics, haptics strength, audio, controls, frame pacing at 90/120 Hz, or `adb logcat -s Immercenary` diagnostics if needed).
+- **Steam Frame native Linux ARM64 & Windows x64 binaries**: Built automatically by GitHub Actions CI on every push to `main` (and attached automatically to GitHub Releases on `v*` tags).
 
 ---
 
