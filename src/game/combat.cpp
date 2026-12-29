@@ -52,6 +52,20 @@ const HudBanner* CombatSystem::active_banner(uint64_t now_tick) const {
     return &banner_;
 }
 
+void CombatSystem::push_haptic(bool dominant, bool off_hand, float amplitude, float duration_sec, float freq_hz) {
+    if (pending_haptics_.size() >= 16) pending_haptics_.erase(pending_haptics_.begin());
+    pending_haptics_.push_back({dominant, off_hand,
+                                std::clamp(amplitude, 0.0f, 1.0f),
+                                std::clamp(duration_sec, 0.01f, 0.5f),
+                                std::max(0.0f, freq_hz)});
+}
+
+std::vector<HapticPulse> CombatSystem::consume_haptics() {
+    std::vector<HapticPulse> out;
+    out.swap(pending_haptics_);
+    return out;
+}
+
 Projectile* CombatSystem::alloc_projectile() {
     for (auto& p : projectiles_) {
         if (p.state == PROJ_FREE) {
@@ -231,6 +245,13 @@ bool CombatSystem::fire_player_weapon(WorldSim& sim, int weapon_id,
             default:            sfx = SFX_LASER; break;
         }
         sim.audio()->play_sfx(sfx, 0.85f);
+    }
+    if (weapon_id == WPN_NUKE || weapon_id == WPN_HEX) {
+        push_haptic(true, true, 0.90f, 0.16f);
+    } else if (weapon_id == WPN_STANDARD) {
+        push_haptic(true, false, 0.35f, 0.045f);
+    } else {
+        push_haptic(true, false, 0.65f, 0.085f);
     }
     return true;
 }
@@ -502,6 +523,7 @@ void CombatSystem::resolve_player_hit(WorldSim& sim, const Projectile& p, int ga
     save.d = std::max(0, save.d - dmg);
     save.stats_jump.damage_taken += dmg;
     damage_flash_ticks_ = 18;
+    push_haptic(true, true, 0.78f, 0.14f);
 
     if (save.d <= (save.dmax >> 2)) {
         post_banner(save, "WARNING: DEFENSE CRITICAL!", true, sim.tick_count(), 120);
@@ -516,6 +538,7 @@ void CombatSystem::detonate_aoe(WorldSim& sim, const RadarMaps& radar, Projectil
     else if (p.weapon_id == WPN_NUKE) {
         radius = 127.0f;
         nuke_flash_ticks_ = 24;
+        push_haptic(true, true, 1.0f, 0.28f);
     }
     p.blast_radius = radius;
     if (sim.audio()) {
@@ -580,6 +603,7 @@ void CombatSystem::check_huffman_pickups(WorldSim& sim) {
             if (save.collect_huffman(m.cid, m.rank, m.goner_doa_kind)) {
                 m.huffman_available = false;
                 if (sim.audio()) sim.audio()->play_sfx(SFX_HUFFMAN, 0.9f);
+                push_haptic(false, true, 0.45f, 0.08f);
                 post_banner(save, "HUFFMAN STATIC COLLECTED - DOA INCREASED!", false, now, 150);
             }
         }
@@ -613,6 +637,7 @@ void CombatSystem::check_weapon_pickups(WorldSim& sim) {
                 std::snprintf(buf, sizeof(buf), "YOU PICKED UP ANOTHER %s!", SaveState::weapon_name(wid));
             }
             post_banner(save, buf, false, now, 180);
+            push_haptic(true, true, 0.38f, 0.07f);
         }
     }
 }

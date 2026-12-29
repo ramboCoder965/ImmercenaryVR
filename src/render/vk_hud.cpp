@@ -286,6 +286,84 @@ bool VkHud::create_texture_and_buffers(VkContext& vk) {
     std::memcpy(ptr, quad, sizeof(quad));
     vkUnmapMemory(vk.device(), quad_vb_mem_);
 
+    // 4. Radial feathered peripheral vignette / flash texture (128x128 RGBA8, uploaded once)
+    constexpr uint32_t kFxSz = 128;
+    std::vector<uint8_t> fx_px(kFxSz * kFxSz * 4, 255);
+    for (uint32_t y = 0; y < kFxSz; ++y) {
+        float ny = (static_cast<float>(y) + 0.5f) / static_cast<float>(kFxSz) * 2.0f - 1.0f;
+        for (uint32_t x = 0; x < kFxSz; ++x) {
+            float nx = (static_cast<float>(x) + 0.5f) / static_cast<float>(kFxSz) * 2.0f - 1.0f;
+            float r = std::sqrt(nx * nx + ny * ny);
+            float t = std::clamp((r - 0.52f) / 0.62f, 0.0f, 1.0f);
+            float alpha = t * t * (3.0f - 2.0f * t);
+            size_t idx = (static_cast<size_t>(y) * kFxSz + x) * 4u;
+            fx_px[idx + 0] = 255;
+            fx_px[idx + 1] = 255;
+            fx_px[idx + 2] = 255;
+            fx_px[idx + 3] = static_cast<uint8_t>(std::round(alpha * 255.0f));
+        }
+    }
+    ici.extent = {kFxSz, kFxSz, 1};
+    ici.format = VK_FORMAT_R8G8B8A8_UNORM;
+    if (vkCreateImage(vk.device(), &ici, nullptr, &fx_tex_image_) != VK_SUCCESS) return false;
+    vkGetImageMemoryRequirements(vk.device(), fx_tex_image_, &req);
+    mai.allocationSize = req.size;
+    mai.memoryTypeIndex = vk.find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (vkAllocateMemory(vk.device(), &mai, nullptr, &fx_tex_memory_) != VK_SUCCESS) return false;
+    vkBindImageMemory(vk.device(), fx_tex_image_, fx_tex_memory_, 0);
+
+    ivci.image = fx_tex_image_;
+    ivci.format = VK_FORMAT_R8G8B8A8_UNORM;
+    if (vkCreateImageView(vk.device(), &ivci, nullptr, &fx_tex_view_) != VK_SUCCESS) return false;
+    if (vkAllocateDescriptorSets(vk.device(), &dsai, &fx_desc_set_) != VK_SUCCESS) return false;
+    VkDescriptorImageInfo fx_dii{sampler_, fx_tex_view_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    wds.dstSet = fx_desc_set_;
+    wds.pImageInfo = &fx_dii;
+    vkUpdateDescriptorSets(vk.device(), 1, &wds, 0, nullptr);
+
+    // Upload radial vignette pixels via existing staging buffer
+    std::memcpy(staging_mapped_, fx_px.data(), fx_px.size());
+    vk.submit_oneshot([&](VkCommandBuffer cb) {
+        VkImageMemoryBarrier to_dst{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        to_dst.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        to_dst.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        to_dst.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        to_dst.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        to_dst.image = fx_tex_image_;
+        to_dst.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        to_dst.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             0, 0, nullptr, 0, nullptr, 1, &to_dst);
+        VkBufferImageCopy region{};
+        region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        region.imageExtent = {kFxSz, kFxSz, 1};
+        vkCmdCopyBufferToImage(cb, staging_buf_, fx_tex_image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        VkImageMemoryBarrier to_sh{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        to_sh.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        to_sh.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        to_sh.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        to_sh.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        to_sh.image = fx_tex_image_;
+        to_sh.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        to_sh.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        to_sh.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                             0, 0, nullptr, 0, nullptr, 1, &to_sh);
+    });
+
+    // Dynamic host-visible quad VB for peripheral eye effects (color updated per pass)
+    bci.size = sizeof(quad);
+    bci.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+    if (vkCreateBuffer(vk.device(), &bci, nullptr, &fx_quad_vb_) != VK_SUCCESS) return false;
+    vkGetBufferMemoryRequirements(vk.device(), fx_quad_vb_, &req);
+    mai.allocationSize = req.size;
+    mai.memoryTypeIndex = vk.find_memory_type(
+        req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (vkAllocateMemory(vk.device(), &mai, nullptr, &fx_quad_vb_mem_) != VK_SUCCESS) return false;
+    vkBindBufferMemory(vk.device(), fx_quad_vb_, fx_quad_vb_mem_, 0);
+    vkMapMemory(vk.device(), fx_quad_vb_mem_, 0, sizeof(quad), 0, &fx_quad_mapped_);
+    std::memcpy(fx_quad_mapped_, quad, sizeof(quad));
+
     return true;
 }
 
@@ -306,6 +384,15 @@ void VkHud::shutdown_gpu(VkContext& vk) {
         vkUnmapMemory(vk.device(), staging_mem_);
         staging_mapped_ = nullptr;
     }
+    if (fx_quad_mapped_ && fx_quad_vb_mem_ != VK_NULL_HANDLE) {
+        vkUnmapMemory(vk.device(), fx_quad_vb_mem_);
+        fx_quad_mapped_ = nullptr;
+    }
+    if (fx_quad_vb_ != VK_NULL_HANDLE) vkDestroyBuffer(vk.device(), fx_quad_vb_, nullptr);
+    if (fx_quad_vb_mem_ != VK_NULL_HANDLE) vkFreeMemory(vk.device(), fx_quad_vb_mem_, nullptr);
+    if (fx_tex_view_ != VK_NULL_HANDLE) vkDestroyImageView(vk.device(), fx_tex_view_, nullptr);
+    if (fx_tex_image_ != VK_NULL_HANDLE) vkDestroyImage(vk.device(), fx_tex_image_, nullptr);
+    if (fx_tex_memory_ != VK_NULL_HANDLE) vkFreeMemory(vk.device(), fx_tex_memory_, nullptr);
     if (quad_vb_ != VK_NULL_HANDLE) vkDestroyBuffer(vk.device(), quad_vb_, nullptr);
     if (quad_vb_mem_ != VK_NULL_HANDLE) vkFreeMemory(vk.device(), quad_vb_mem_, nullptr);
     if (staging_buf_ != VK_NULL_HANDLE) vkDestroyBuffer(vk.device(), staging_buf_, nullptr);
@@ -319,10 +406,11 @@ void VkHud::shutdown_gpu(VkContext& vk) {
     if (sampler_ != VK_NULL_HANDLE) vkDestroySampler(vk.device(), sampler_, nullptr);
     if (desc_pool_ != VK_NULL_HANDLE) vkDestroyDescriptorPool(vk.device(), desc_pool_, nullptr);
     if (desc_layout_ != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(vk.device(), desc_layout_, nullptr);
-    quad_vb_ = staging_buf_ = VK_NULL_HANDLE;
-    quad_vb_mem_ = staging_mem_ = tex_memory_ = VK_NULL_HANDLE;
-    tex_image_ = VK_NULL_HANDLE;
-    tex_view_ = VK_NULL_HANDLE;
+    fx_quad_vb_ = quad_vb_ = staging_buf_ = VK_NULL_HANDLE;
+    fx_quad_vb_mem_ = fx_tex_memory_ = quad_vb_mem_ = staging_mem_ = tex_memory_ = VK_NULL_HANDLE;
+    fx_tex_image_ = tex_image_ = VK_NULL_HANDLE;
+    fx_tex_view_ = tex_view_ = VK_NULL_HANDLE;
+    fx_desc_set_ = desc_set_ = VK_NULL_HANDLE;
     pipeline_2d_ = pipeline_3d_ = VK_NULL_HANDLE;
     pipeline_layout_ = VK_NULL_HANDLE;
     sampler_ = VK_NULL_HANDLE;
@@ -573,6 +661,49 @@ void VkHud::render_canvas(const WorldSim& sim, const RadarMaps& radar, float alp
         f_sm.draw_text(canvas_.data(), kHudW, kHudH, 12, 77, "CHAFF ACTIVE", 220, 255, 255);
     }
 
+    // 1b. Boss / Perfect One Health & Phase Bar (Top-Center during Lieutenant & Final Encounters)
+    if (sim.in_encounter() || sim.is_final_encounter()) {
+        const MoverState* boss = nullptr;
+        for (const auto& m : sim.movers()) {
+            if (m.crashed) continue;
+            if ((m.cid >= 6 && m.cid <= 14) || (m.cid >= 16 && m.cid <= 18)) {
+                boss = &m;
+                break;
+            }
+        }
+        if (boss) {
+            static constexpr const char* kBossNames[19] = {
+                "GONER", "DAVID", "VENUS", "KILROY", "TORK", "PICASSO",
+                "MEDUSA", "TESLA", "BALKAN", "SILVA", "FLY", "RIBERTO",
+                "CHAMELEON", "CHANCE", "LOKI", "RAVEN",
+                "PERFECT MALE", "PERFECT FEMALE", "PERFECT ROBOT",
+            };
+            const char* bname = (boss->cid >= 0 && boss->cid < 19) ? kBossNames[boss->cid] : "BOSS";
+            const int bx = 128, by = 6, bw = 104, bh = 24;
+            fill_rect(bx, by, bw, bh, 22, 8, 14, 210);
+            stroke_rect(bx, by, bw, bh, 240, 85, 70, 240);
+            f_sm.draw_text(canvas_.data(), kHudW, kHudH, bx + 4, by + 2, bname, 255, 210, 140);
+            if (boss->invulnerable) {
+                f_sm.draw_text(canvas_.data(), kHudW, kHudH, bx + bw - 34, by + 2, "SHLD", 110, 235, 255);
+            } else if (boss->cloaked) {
+                f_sm.draw_text(canvas_.data(), kHudW, kHudH, bx + bw - 34, by + 2, "CLK", 180, 160, 255);
+            }
+            float frac = (boss->dmax > 0)
+                             ? std::clamp(static_cast<float>(boss->d) / static_cast<float>(boss->dmax), 0.0f, 1.0f)
+                             : 0.0f;
+            int bar_w = bw - 8;
+            int fill_w = static_cast<int>(std::round(frac * static_cast<float>(bar_w)));
+            fill_rect(bx + 4, by + 13, bar_w, 7, 45, 14, 18, 230);
+            if (fill_w > 0) {
+                uint8_t br = boss->invulnerable ? 80 : 245;
+                uint8_t bg = boss->invulnerable ? 210 : static_cast<uint8_t>(45 + frac * 90);
+                uint8_t bb = boss->invulnerable ? 255 : 40;
+                fill_rect(bx + 4, by + 13, fill_w, 7, br, bg, bb, 245);
+            }
+            stroke_rect(bx + 4, by + 13, bar_w, 7, 190, 90, 80, 220);
+        }
+    }
+
     // 2. Top-Right (or Enlarged Center): Rotating Near+Far Radar
     if (sim.map_large_mode()) {
         draw_radar(sim, radar, alpha, kHudW / 2, kHudH / 2, 78, 3.5f);
@@ -718,8 +849,9 @@ void VkHud::record_draw_2d(VkCommandBuffer cb, VkExtent2D extent) const {
 
 void VkHud::record_draw_vr_wrist(VkCommandBuffer cb, VkExtent2D extent,
                                  const glm::mat4& view_proj,
-                                 const glm::vec3& left_hand_pos_m,
-                                 const glm::quat& left_hand_rot) const {
+                                 const glm::vec3& wrist_hand_pos_m,
+                                 const glm::quat& wrist_hand_rot,
+                                 bool left_handed) const {
     if (!gpu_ready_ || pipeline_3d_ == VK_NULL_HANDLE) return;
 
     VkViewport vp{0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f, 1.0f};
@@ -731,12 +863,13 @@ void VkHud::record_draw_vr_wrist(VkCommandBuffer cb, VkExtent2D extent,
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_,
                             0, 1, &desc_set_, 0, nullptr);
 
-    // Mount 22cm x 16.5cm diegetic cyber-display just above the left wrist, angled comfortably toward the eyes
-    glm::vec3 offset_local(0.05f, 0.085f, 0.02f);
+    // Mount 22cm x 16.5cm diegetic cyber-display above off-hand wrist, mirrored cleanly for left-handed mode
+    float side = left_handed ? -1.0f : 1.0f;
+    glm::vec3 offset_local(0.05f * side, 0.085f, 0.02f);
     glm::quat tilt = glm::angleAxis(glm::radians(-40.0f), glm::vec3(1.0f, 0.0f, 0.0f)) *
-                     glm::angleAxis(glm::radians(20.0f), glm::vec3(0.0f, 1.0f, 0.0f));
-    glm::mat4 model = glm::translate(glm::mat4(1.0f), left_hand_pos_m + left_hand_rot * offset_local) *
-                      glm::mat4_cast(left_hand_rot * tilt) *
+                     glm::angleAxis(glm::radians(20.0f * side), glm::vec3(0.0f, 1.0f, 0.0f));
+    glm::mat4 model = glm::translate(glm::mat4(1.0f), wrist_hand_pos_m + wrist_hand_rot * offset_local) *
+                      glm::mat4_cast(wrist_hand_rot * tilt) *
                       glm::scale(glm::mat4(1.0f), glm::vec3(0.22f, 0.165f, 1.0f));
 
     HudPush pc{view_proj * model};
@@ -744,6 +877,59 @@ void VkHud::record_draw_vr_wrist(VkCommandBuffer cb, VkExtent2D extent,
 
     VkDeviceSize off = 0;
     vkCmdBindVertexBuffers(cb, 0, 1, &quad_vb_, &off);
+    vkCmdDraw(cb, 6, 1, 0, 0);
+}
+
+void VkHud::record_draw_eye_effects(VkCommandBuffer cb, VkExtent2D extent,
+                                    const WorldSim& sim, float vignette_alpha, float time_sec) const {
+    if (!gpu_ready_ || pipeline_2d_ == VK_NULL_HANDLE || !fx_quad_mapped_ || fx_desc_set_ == VK_NULL_HANDLE) return;
+
+    const float dmg_a = std::clamp(sim.combat().damage_flash_alpha(), 0.0f, 1.0f);
+    const float nuke_a = std::clamp(sim.combat().nuke_flash_alpha(), 0.0f, 1.0f);
+    const bool low_d = (sim.save().d > 0 && sim.save().d <= (sim.save().dmax >> 2));
+    const float low_pulse = low_d ? (0.16f + 0.16f * std::sin(time_sec * 6.5f)) : 0.0f;
+    const float vig_a = std::clamp(vignette_alpha, 0.0f, 1.0f);
+
+    // Pick strongest active peripheral tint (Nuke > Damage > Low-D > Motion Comfort Vignette)
+    float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f;
+    if (nuke_a > 0.02f) {
+        r = 1.0f; g = 0.92f; b = 0.72f; a = nuke_a * 0.65f;
+    } else if (dmg_a > 0.02f || low_pulse > 0.02f) {
+        r = 0.92f; g = 0.08f; b = 0.08f;
+        a = std::max(dmg_a * 0.68f, low_pulse);
+    } else if (vig_a > 0.02f) {
+        r = 0.0f; g = 0.0f; b = 0.0f; a = vig_a * 0.72f;
+    } else {
+        return;
+    }
+
+    const HudVertex quad[6] = {
+        {{-0.5f,  0.5f, 0.0f}, {0.0f, 0.0f}, {r, g, b, a}},
+        {{ 0.5f,  0.5f, 0.0f}, {1.0f, 0.0f}, {r, g, b, a}},
+        {{ 0.5f, -0.5f, 0.0f}, {1.0f, 1.0f}, {r, g, b, a}},
+        {{-0.5f,  0.5f, 0.0f}, {0.0f, 0.0f}, {r, g, b, a}},
+        {{ 0.5f, -0.5f, 0.0f}, {1.0f, 1.0f}, {r, g, b, a}},
+        {{-0.5f, -0.5f, 0.0f}, {0.0f, 1.0f}, {r, g, b, a}},
+    };
+    std::memcpy(fx_quad_mapped_, quad, sizeof(quad));
+
+    VkViewport vp{0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f, 1.0f};
+    VkRect2D sc{{0, 0}, extent};
+    vkCmdSetViewport(cb, 0, 1, &vp);
+    vkCmdSetScissor(cb, 0, 1, &sc);
+
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_2d_);
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_,
+                            0, 1, &fx_desc_set_, 0, nullptr);
+
+    glm::mat4 mvp(1.0f);
+    mvp[0][0] = 2.0f;
+    mvp[1][1] = -2.0f;
+    HudPush pc{mvp};
+    vkCmdPushConstants(cb, pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
+
+    VkDeviceSize off = 0;
+    vkCmdBindVertexBuffers(cb, 0, 1, &fx_quad_vb_, &off);
     vkCmdDraw(cb, 6, 1, 0, 0);
 }
 

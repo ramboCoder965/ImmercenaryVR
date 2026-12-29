@@ -163,6 +163,11 @@
 - **Deep Codebase Robustness & Bug-Proofing Audit (`src/**`, `tests/phase5_tests.cpp`)**:
   - Hardened every binary parser against integer overflow, NaN/Inf, out-of-bounds reads, and OOM allocations (`font_loader.cpp`, `cinepak_player.cpp`, `audio_engine.cpp`, `b3d_loader.cpp`, `doasys.cpp`), added atomic `.tmp`→rename saves (`shell.cpp`), and NaN/Inf hardware input sanitization (`world_sim.cpp`).
   - Added `tests/phase5_tests.cpp`: fuzzing all parsers, NaN/Inf injection, atomic save recovery, 1,800-tick combat/12-weapon/audio-mixer stress test, rapid Overworld ↔ All 9 Boss Arenas (floors & props) ↔ `p1e` cycling, 120 FPS toggle, 360° clouds, and expressive character combat animations.
+- **OpenXR Haptics, VR Comfort, Persistent Settings & Missing-Disc UX (`src/core/settings.{h,cpp}`, `src/xr/xr_context.*`, `src/render/vk_hud.*`, `src/render/vk_frontend.*`)**:
+  - OpenXR controller haptics (`xrApplyHapticFeedback`) on both hands for weapon recoil, incoming damage, Nuke AoE, Huffman/weapon pickups, and Balkan shockwaves.
+  - Persistent `settings.ini` (atomic `.tmp`→rename) + in-game `SETTINGS / VR...` menu (`ShellMode::SettingsMenu`): Language, 120 FPS Mode, Smooth Turn vs 15°/30°/45° Snap Turn, Left-Handed Mode (swaps aim hand, trigger, cyber-arm, and mirrored diegetic wrist HUD), peripheral Motion Comfort Vignette, Haptics toggle, Seated Height Offset, Master Volume, and Authentic 1995 Momentum.
+  - Top-center Boss / Perfect One Health & Status Bar (`SHLD`/`CLK`) on HUD & VR wrist display, peripheral radial crimson hit-flash & low-Defense heartbeat pulse (`VkHud::record_draw_eye_effects`), dynamic retail `Intro.music` + `BadSpire` audio during Boss/Final Encounters, and a zero-asset built-in 5×7 font Missing-Disc VR/Desktop setup panel with automatic 2-second disc hot-reload.
+  - Added 4th GitHub Actions CI job (`linux-arm64-steamframe` on `ubuntu-24.04-arm`) plus tag-triggered (`v*`) GitHub Release packaging across all 4 platforms.
 - **Verified**:
   - `-Wall -Wextra`: **0 compiler warnings** across all native sources!
   - **AddressSanitizer + UndefinedBehaviorSanitizer + LeakSanitizer (`linux-x64-asan`)**: ALL 5 test suites (`phase1`..`phase5`) + `--smoke-load --120hz` — **0 errors, 0 UB, 0 leaks**!

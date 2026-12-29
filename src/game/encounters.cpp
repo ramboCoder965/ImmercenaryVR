@@ -321,6 +321,7 @@ void EncounterManager::step_boss_gimmick(MoverState& boss, WorldSim& sim, const 
                     float dx = px - bx, dy = py - by;
                     float len = std::max(1.0f, std::hypot(dx, dy));
                     sim.apply_player_impulse((dx / len) * 14.0f, (dy / len) * 14.0f, radar);
+                    sim.combat().push_haptic(true, true, 0.85f, 0.16f);
                     if (sim.audio()) sim.audio()->play_sfx(SFX_WPN_5, 0.9f);
                 }
             }

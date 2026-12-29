@@ -40,15 +40,20 @@ public:
     // Record 3D diegetic off-hand wrist display (VR stereo eyes, depth test ON).
     void record_draw_vr_wrist(VkCommandBuffer cb, VkExtent2D extent,
                               const glm::mat4& view_proj,
-                              const glm::vec3& left_hand_pos_m,
-                              const glm::quat& left_hand_rot) const;
+                              const glm::vec3& wrist_hand_pos_m,
+                              const glm::quat& wrist_hand_rot,
+                              bool left_handed = false) const;
 
-    // Record optional floating VR visor (shown when paused or critical flash).
+    // Record optional floating VR visor (shown when paused).
     void record_draw_vr_visor(VkCommandBuffer cb, VkExtent2D extent,
                               const glm::mat4& view_proj,
                               const glm::vec3& eye_pos_m,
                               const glm::quat& eye_rot,
                               const WorldSim& sim) const;
+
+    // Record peripheral VR/Desktop eye effects (motion comfort vignette, crimson hit flash, low-D pulse, nuke flash).
+    void record_draw_eye_effects(VkCommandBuffer cb, VkExtent2D extent,
+                                 const WorldSim& sim, float vignette_alpha, float time_sec) const;
 
     const FontBank& fonts() const { return fonts_; }
     const std::vector<RgbaImage>& weapon_icons() const { return weapon_icons_; }
@@ -96,6 +101,15 @@ private:
 
     VkBuffer quad_vb_ = VK_NULL_HANDLE;
     VkDeviceMemory quad_vb_mem_ = VK_NULL_HANDLE;
+
+    // Peripheral feathered vignette / flash overlay resources
+    VkImage fx_tex_image_ = VK_NULL_HANDLE;
+    VkDeviceMemory fx_tex_memory_ = VK_NULL_HANDLE;
+    VkImageView fx_tex_view_ = VK_NULL_HANDLE;
+    VkDescriptorSet fx_desc_set_ = VK_NULL_HANDLE;
+    VkBuffer fx_quad_vb_ = VK_NULL_HANDLE;
+    VkDeviceMemory fx_quad_vb_mem_ = VK_NULL_HANDLE;
+    void* fx_quad_mapped_ = nullptr;
     bool gpu_ready_ = false;
 };
 

@@ -77,21 +77,19 @@ int main(int argc, char** argv) {
     }
 
     im::OperaVfs vfs;
-    bool disc_ok = vfs.open_first_valid(default_disc_candidates(disc_arg));
-    if (!disc_ok) {
-        IM_LOGE("Disc not found: %s", vfs.last_error().c_str());
-        return 1;
-    }
-    if (check_only) return 0;
-
     im::OverworldApp app;
-    if (!app.load_assets(vfs, smoke_load || start_direct)) {
-        IM_LOGE("Failed to load overworld assets from disc.");
-        return 1;
-    }
-    app.shell().set_high_refresh_120hz(mode_120hz);
-
+    bool disc_ok = vfs.open_first_valid(default_disc_candidates(disc_arg));
+    if (check_only) return disc_ok ? 0 : 1;
     if (smoke_load) {
+        if (!disc_ok) {
+            IM_LOGE("Disc not found: %s", vfs.last_error().c_str());
+            return 1;
+        }
+        if (!app.load_assets(vfs, true)) {
+            IM_LOGE("Failed to load overworld assets from disc.");
+            return 1;
+        }
+        if (mode_120hz) app.shell().set_high_refresh_120hz(true);
         im::PlayerInput in{};
         in.move_forward = 1.0f;
         in.fire = true;
@@ -108,6 +106,16 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    if (disc_ok) {
+        disc_ok = app.load_assets(vfs, start_direct);
+        if (disc_ok && mode_120hz) app.shell().set_high_refresh_120hz(true);
+    } else {
+        IM_LOGW("Disc not found (%s). Launching Missing-Disc setup screen (place retail disc or pass --disc PATH).",
+                vfs.last_error().c_str());
+    }
+    const std::string desktop_disc_hint =
+        !disc_arg.empty() ? disc_arg : "immercenary --disc /path/to/Immercenary.bin (or ./extracted)";
+
     using Clock = std::chrono::steady_clock;
     auto t0 = Clock::now();
     auto prev = t0;
@@ -115,7 +123,7 @@ int main(int argc, char** argv) {
 #ifdef IM_ENABLE_VR
     if (vr_mode) {
         SDL_Init(SDL_INIT_AUDIO);
-        app.audio().start_device();
+        if (disc_ok) app.audio().start_device();
         im::VkContext vk;
         im::XrContext xr;
         if (!xr.init(vk)) {
@@ -123,20 +131,30 @@ int main(int argc, char** argv) {
             SDL_Quit();
             return 2;
         }
-        if (!app.init_gpu(vk)) {
-            IM_LOGE("Failed to initialize Vulkan renderer for VR.");
-            xr.shutdown(vk);
-            SDL_Quit();
-            return 2;
-        }
+        bool gpu_ok = disc_ok && app.init_gpu(vk);
+        bool missing_ui_ready = false;
+        if (!gpu_ok) missing_ui_ready = app.frontend().init_gpu(vk);
+        auto last_disc_poll = t0;
         while (xr.poll_events()) {
             auto now = Clock::now();
             float dt = std::chrono::duration<float>(now - prev).count();
             prev = now;
             float elapsed = std::chrono::duration<float>(now - t0).count();
 
+            if (!disc_ok && std::chrono::duration<float>(now - last_disc_poll).count() >= 2.0f) {
+                last_disc_poll = now;
+                if (vfs.open_first_valid(default_disc_candidates(disc_arg)) && app.load_assets(vfs, start_direct)) {
+                    if (missing_ui_ready) { app.frontend().shutdown_gpu(vk); missing_ui_ready = false; }
+                    if (mode_120hz) app.shell().set_high_refresh_120hz(true);
+                    app.audio().start_device();
+                    disc_ok = true;
+                    gpu_ok = app.init_gpu(vk);
+                }
+            }
+
             im::PlayerInput in{};
-            xr.poll_input(in, &app.sim());
+            const im::UserSettings* cfg = &app.shell().settings();
+            xr.poll_input(in, gpu_ok ? &app.sim() : nullptr, cfg);
             im::FrontendInput fe{};
             fe.up = in.menu_up;
             fe.down = in.menu_down;
@@ -144,17 +162,30 @@ int main(int argc, char** argv) {
             fe.back = in.toggle_pause;
             fe.next_page = in.toggle_map;
 
-            float alpha = xr.is_focused() ? app.update(dt, in, fe) : 0.0f;
-            xr.set_target_120hz(app.shell().high_refresh_120hz());
-            app.sync_gpu_world(vk);
-            if (!xr.render_world_frame(vk, &app.renderer(), &app.hud(), &app.frontend(),
-                                       &app.shell(), &app.film(), &app.doasys(),
-                                       &app.active_world(), &app.floor(), &app.radar(),
-                                       &app.sim(), alpha, elapsed)) {
+            float alpha = (gpu_ok && xr.is_focused()) ? app.update(dt, in, fe) : 0.0f;
+            if (gpu_ok) {
+                xr.set_target_120hz(app.shell().high_refresh_120hz());
+                xr.apply_haptics(app.sim().combat().consume_haptics(), cfg);
+                app.sync_gpu_world(vk);
+            }
+            if (!xr.render_world_frame(vk,
+                                       gpu_ok ? &app.renderer() : nullptr,
+                                       gpu_ok ? &app.hud() : nullptr,
+                                       (gpu_ok || missing_ui_ready) ? &app.frontend() : nullptr,
+                                       gpu_ok ? &app.shell() : nullptr,
+                                       gpu_ok ? &app.film() : nullptr,
+                                       gpu_ok ? &app.doasys() : nullptr,
+                                       gpu_ok ? &app.active_world() : nullptr,
+                                       gpu_ok ? &app.floor() : nullptr,
+                                       gpu_ok ? &app.radar() : nullptr,
+                                       gpu_ok ? &app.sim() : nullptr,
+                                       alpha, elapsed, cfg,
+                                       gpu_ok ? nullptr : desktop_disc_hint.c_str())) {
                 break;
             }
         }
-        app.shutdown_gpu(vk);
+        if (gpu_ok) app.shutdown_gpu(vk);
+        else if (missing_ui_ready) app.frontend().shutdown_gpu(vk);
         xr.shutdown(vk);
         SDL_Quit();
         return 0;
@@ -170,9 +201,9 @@ int main(int argc, char** argv) {
         IM_LOGE("SDL_Init failed: %s", SDL_GetError());
         return 2;
     }
-    app.audio().start_device();
+    if (disc_ok) app.audio().start_device();
 
-    SDL_Window* window = SDL_CreateWindow("Immercenary (Native Decomp - Phase 4 Boss Encounters & Final Encounter)",
+    SDL_Window* window = SDL_CreateWindow("ImmercenaryVR (Native C++20 Decompilation)",
                                           1280, 720, SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
     if (!window) {
         IM_LOGE("SDL_CreateWindow failed: %s", SDL_GetError());
@@ -191,32 +222,42 @@ int main(int argc, char** argv) {
         SDL_Quit();
         return 2;
     }
-    if (!app.init_gpu(vk)) {
-        IM_LOGE("Failed to initialize Vulkan world/HUD/frontend renderer");
-        vk.shutdown();
-        SDL_DestroyWindow(window);
-        SDL_Quit();
-        return 2;
+    bool gpu_ok = disc_ok && app.init_gpu(vk);
+    bool missing_ui_ready = false;
+    if (!gpu_ok) {
+        missing_ui_ready = app.frontend().init_gpu(vk);
     }
 
-    IM_LOGI("Controls: WASD move, Mouse look, LMB/Space fire, 1/2/3 slots, Q/E/Wheel cycle weapon, Tab map, P pause, T DOAsys Spire, Esc back/quit");
+    IM_LOGI("Controls: WASD move, Mouse look, LMB/Space fire, 1/2/3 slots, Q/E/Wheel cycle weapon, Tab map, P pause, T DOAsys Spire, F12 120Hz, Esc back/quit");
 
     bool running = true;
     bool mouse_captured = false;
-    bool authentic_momentum = false;
     float pitch_deg = 0.0f;
     SDL_Gamepad* pad = nullptr;
     bool lmb_down = false;
+    auto last_disc_poll = t0;
 
     while (running) {
         auto now = Clock::now();
         float dt = std::chrono::duration<float>(now - prev).count();
         prev = now;
+        float elapsed = std::chrono::duration<float>(now - t0).count();
+
+        if (!disc_ok && std::chrono::duration<float>(now - last_disc_poll).count() >= 2.0f) {
+            last_disc_poll = now;
+            if (vfs.open_first_valid(default_disc_candidates(disc_arg)) && app.load_assets(vfs, start_direct)) {
+                if (missing_ui_ready) { app.frontend().shutdown_gpu(vk); missing_ui_ready = false; }
+                if (mode_120hz) app.shell().set_high_refresh_120hz(true);
+                app.audio().start_device();
+                disc_ok = true;
+                gpu_ok = app.init_gpu(vk);
+            }
+        }
 
         im::PlayerInput in{};
         im::FrontendInput fe{};
-        in.authentic_momentum = authentic_momentum;
-        const bool in_overworld = im::is_3d_gameplay_mode(app.shell().mode());
+        in.authentic_momentum = app.shell().settings().authentic_momentum;
+        const bool in_overworld = gpu_ok && im::is_3d_gameplay_mode(app.shell().mode());
 
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
@@ -260,8 +301,10 @@ int main(int argc, char** argv) {
                             IM_LOGI("120 FPS Mode: %s", app.shell().high_refresh_120hz() ? "ON" : "OFF");
                             break;
                         case SDL_SCANCODE_M:
-                            authentic_momentum = !authentic_momentum;
-                            IM_LOGI("Movement mode: %s", authentic_momentum ? "Authentic 3DO Momentum" : "Direct Locomotion");
+                            app.shell().settings().authentic_momentum = !app.shell().settings().authentic_momentum;
+                            app.shell().save_settings();
+                            IM_LOGI("Movement mode: %s",
+                                    app.shell().settings().authentic_momentum ? "Authentic 3DO Momentum" : "Direct Locomotion");
                             break;
                         case SDL_SCANCODE_Q: in.cycle_weapon_prev = true; break;
                         case SDL_SCANCODE_E: in.cycle_weapon_next = true; break;
@@ -362,10 +405,23 @@ int main(int argc, char** argv) {
             }
         }
 
+        const float clear_sky[4] = {0.02f, 0.03f, 0.07f, 1.0f};
+        if (!gpu_ok) {
+            if (missing_ui_ready) {
+                app.frontend().update_missing_disc(vk, desktop_disc_hint, vfs.last_error());
+                if (!vk.render_desktop_frame(clear_sky, [&](VkCommandBuffer cb, VkExtent2D e2) {
+                        app.frontend().record_draw_2d(cb, e2);
+                    })) {
+                    running = false;
+                }
+            }
+            continue;
+        }
+
         float alpha = app.update(dt, in, fe);
+        (void)app.sim().combat().consume_haptics();
         vk.set_high_refresh_mode(app.shell().high_refresh_120hz());
         app.sync_gpu_world(vk);
-        const float clear_sky[4] = {0.02f, 0.03f, 0.07f, 1.0f};
 
         if (!im::is_3d_gameplay_mode(app.shell().mode())) {
             app.frontend().update_and_upload(vk, app.shell(), app.sim().save(),
@@ -399,6 +455,7 @@ int main(int argc, char** argv) {
             if (!vk.render_desktop_frame(clear_sky, [&](VkCommandBuffer cb, VkExtent2D e2) {
                     app.renderer().record_draw(cb, e2, vp, eye_m, app.sim());
                     app.hud().record_draw_2d(cb, e2);
+                    app.hud().record_draw_eye_effects(cb, e2, app.sim(), 0.0f, elapsed);
                 })) {
                 running = false;
             }
@@ -406,7 +463,8 @@ int main(int argc, char** argv) {
     }
 
     if (pad) SDL_CloseGamepad(pad);
-    app.shutdown_gpu(vk);
+    if (gpu_ok) app.shutdown_gpu(vk);
+    else if (missing_ui_ready) app.frontend().shutdown_gpu(vk);
     vk.shutdown();
     SDL_DestroyWindow(window);
     SDL_Quit();

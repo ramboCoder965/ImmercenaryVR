@@ -1,6 +1,7 @@
 #pragma once
 
 #include "assets/b3d_loader.h"
+#include "core/settings.h"
 #include "game/save_state.h"
 
 #include <array>
@@ -19,6 +20,7 @@ enum class ShellMode : int {
     StatsScreen = 5,     // Post-jump Stats Page 1 & Page 2 (`StatsPage1.cel`, `StatsPage2.cel`)
     BossEncounter = 6,   // Active Lieutenant Boss Encounter (`RunEncounter` 0x03c9ac)
     FinalEncounter = 7,  // Final Encounter vs Perfect One (`p1e`)
+    SettingsMenu = 8,    // Persistent VR Comfort, Audio, Language & 120 FPS Settings
 };
 
 inline bool is_3d_gameplay_mode(ShellMode m) {
@@ -58,11 +60,22 @@ public:
     static int choose_next_interlude(SaveState& save, Rand3DO& rng);
 
     // 8-slot save/load directory management (mirrors /NVRAM "Immerce  %d (%d)")
-    void set_save_dir(const std::filesystem::path& dir) { save_dir_ = dir; refresh_save_slots(); }
+    void set_save_dir(const std::filesystem::path& dir) {
+        save_dir_ = dir;
+        refresh_save_slots();
+        load_settings();
+    }
     const std::filesystem::path& save_dir() const { return save_dir_; }
     void refresh_save_slots();
     const std::array<SaveSlotSummary, kSaveSlotCount>& save_slots() const { return slots_; }
     bool any_save_exists() const;
+
+    // Persistent settings.ini stored alongside saves
+    std::filesystem::path settings_path() const { return save_dir_ / "settings.ini"; }
+    bool load_settings() { return settings_.load_from_file(settings_path()); }
+    bool save_settings() const { return settings_.save_to_file(settings_path()); }
+    const UserSettings& settings() const { return settings_; }
+    UserSettings& settings() { return settings_; }
 
     bool save_to_slot(int slot_1_to_8, const SaveState& save);
     bool load_from_slot(int slot_1_to_8, SaveState& out_save);
@@ -91,19 +104,22 @@ public:
     void set_stats_page(int p) { stats_page_ = p & 1; }
 
     // Optional 120 FPS high-refresh mode (Quest 3 / Steam Frame 120 Hz + Desktop Mailbox/Immediate)
-    bool high_refresh_120hz() const { return high_refresh_120hz_; }
-    void set_high_refresh_120hz(bool v) { high_refresh_120hz_ = v; }
-    void toggle_high_refresh_120hz() { high_refresh_120hz_ = !high_refresh_120hz_; }
+    bool high_refresh_120hz() const { return settings_.high_refresh_120hz; }
+    void set_high_refresh_120hz(bool v) { settings_.high_refresh_120hz = v; }
+    void toggle_high_refresh_120hz() {
+        settings_.high_refresh_120hz = !settings_.high_refresh_120hz;
+        save_settings();
+    }
 
 private:
     ShellMode mode_ = ShellMode::TitleMenu;
     bool in_game_ = false;
     bool practice_unlocked_ = true;  // Accessible from menu (and toggleable via classic cheat)
-    bool high_refresh_120hz_ = false;
     int menu_cursor_ = 0;
     bool save_browser_saving_ = false;
     int stats_page_ = 0;
 
+    UserSettings settings_{};
     std::filesystem::path save_dir_ = "build/saves";
     std::array<SaveSlotSummary, kSaveSlotCount> slots_{};
 };

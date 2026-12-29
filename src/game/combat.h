@@ -45,6 +45,15 @@ struct HudBanner {
     uint64_t expire_tick = 0;
 };
 
+// Queued OpenXR controller haptic feedback pulse (consumed by XrContext each frame).
+struct HapticPulse {
+    bool dominant_hand = true;
+    bool off_hand = false;
+    float amplitude = 0.5f;      // [0.0..1.0]
+    float duration_sec = 0.06f;  // seconds
+    float frequency_hz = 0.0f;   // 0 = XR_FREQUENCY_UNSPECIFIED
+};
+
 // Native C++20 port of `p`'s overworld combat, 64-slot projectile pool (0x08a1ec),
 // all 12 ammo algorithms (FireShot 0x0295fc, fn_029574, fn_044e98, fn_045e90, fn_046114),
 // ResolveHit (0x00bff0), CrashMover (0x00b4d8), Huffman (0x00cb58), PickUpWeapon (0x043d0c),
@@ -85,6 +94,9 @@ public:
     float hit_marker_alpha() const { return static_cast<float>(hit_marker_ticks_) / 10.0f; }
     int fire_cooldown() const { return fire_cooldown_ticks_; }
 
+    void push_haptic(bool dominant, bool off_hand, float amplitude, float duration_sec, float freq_hz = 0.0f);
+    std::vector<HapticPulse> consume_haptics();
+
     // Helpers for splash & damage semantics
     static bool is_splash_weapon(int weapon_id) {
         return weapon_id == WPN_HEX || weapon_id == WPN_NUKE || weapon_id == WPN_ICE;
@@ -110,6 +122,7 @@ private:
     int nuke_flash_ticks_ = 0;
     int damage_flash_ticks_ = 0;
     int hit_marker_ticks_ = 0;
+    std::vector<HapticPulse> pending_haptics_;
 };
 
 }  // namespace im

@@ -44,6 +44,7 @@ struct GpuTexture {
 
 // Optional 6DoF VR hand poses in Vulkan world meters (x=East, y=Up, z=South).
 struct VrHandVisual {
+    bool left_handed = false;  // false = right hand aims & left hand holds wrist HUD; true = mirrored
     bool right_valid = false;
     glm::vec3 right_pos_m{0.0f};
     glm::quat right_rot{1.0f, 0.0f, 0.0f, 0.0f};

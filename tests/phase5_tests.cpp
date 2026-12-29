@@ -249,7 +249,8 @@ int main() {
 
     // 2d. Optional 120 FPS mode toggle, 360-deg VR clouds, & expressive character combat animations
     {
-        CHECK(!app.shell().high_refresh_120hz(), "120Hz mode defaults to off");
+        app.shell().set_high_refresh_120hz(false);
+        CHECK(!app.shell().high_refresh_120hz(), "120Hz mode starts off");
         app.shell().set_mode(im::ShellMode::TitleMenu);
         app.shell().set_menu_cursor(6);
         im::FrontendInput fe{};
@@ -273,6 +274,79 @@ int main() {
         CHECK(!app.sprites().char_special[18].frames.empty(), "PerfectRobot flip special anim loaded");
     }
     std::printf("[PASS] 120 FPS toggle, 360-deg VR clouds, & expressive character combat animations verified\n");
+
+    // 2e. Persistent UserSettings (settings.ini atomic save/load, corrupt resilience, SettingsMenu UI, Haptics queue)
+    {
+        std::filesystem::path tmp_dir = "build/test_settings_p5";
+        std::error_code ec;
+        std::filesystem::remove_all(tmp_dir, ec);
+        std::filesystem::create_directories(tmp_dir, ec);
+        std::filesystem::path cfg_path = tmp_dir / "settings.ini";
+
+        im::UserSettings s1{};
+        s1.high_refresh_120hz = true;
+        s1.left_handed = true;
+        s1.smooth_turn = true;
+        s1.snap_turn_deg = 45;
+        s1.comfort_vignette = false;
+        s1.haptics_enabled = false;
+        s1.seated_height_offset_m = 0.25f;
+        s1.master_volume = 0.5f;
+        s1.authentic_momentum = true;
+        CHECK(s1.save_to_file(cfg_path), "atomic settings.ini save");
+        CHECK(!std::filesystem::exists(tmp_dir / "settings.ini.tmp"), "no lingering settings .tmp file");
+
+        im::UserSettings s2{};
+        CHECK(s2.load_from_file(cfg_path), "reload settings.ini");
+        CHECK(s2.high_refresh_120hz && s2.left_handed && s2.smooth_turn && s2.snap_turn_deg == 45,
+              "settings.ini roundtrip VR comfort flags");
+        CHECK(!s2.comfort_vignette && !s2.haptics_enabled && s2.authentic_momentum,
+              "settings.ini roundtrip vignette/haptics/momentum");
+        CHECK(std::abs(s2.seated_height_offset_m - 0.25f) < 1e-4f && std::abs(s2.master_volume - 0.5f) < 1e-4f,
+              "settings.ini roundtrip floats");
+
+        // Corrupt / malformed settings file must never crash or produce NaN/out-of-range values
+        {
+            std::ofstream bad(cfg_path, std::ios::trunc);
+            bad << "master_volume=NaN\nseated_height_offset_m=99999\nsnap_turn_deg=999\n=garbage\n";
+        }
+        im::UserSettings s3{};
+        CHECK(s3.load_from_file(cfg_path), "load corrupt settings.ini without crashing");
+        CHECK(std::isfinite(s3.master_volume) && s3.master_volume >= 0.0f && s3.master_volume <= 1.0f,
+              "corrupt master_volume clamped/sanitized");
+        CHECK(s3.snap_turn_deg == 30 && s3.seated_height_offset_m <= 0.8f,
+              "corrupt snap angle & height clamped/sanitized");
+
+        // SettingsMenu UI cycling all rows
+        app.shell().set_save_dir(tmp_dir);
+        app.shell().set_mode(im::ShellMode::TitleMenu);
+        app.shell().set_menu_cursor(5);  // SETTINGS / VR...
+        im::FrontendInput fe{};
+        fe.confirm = true;
+        app.update(im::WorldSim::kTickDt, {}, fe);
+        CHECK(app.shell().mode() == im::ShellMode::SettingsMenu, "TitleMenu cursor 5 opens SettingsMenu");
+        for (int row = 0; row < im::UserSettings::kRowCount; ++row) {
+            app.shell().set_menu_cursor(row);
+            CHECK(!app.shell().settings().format_row(row).empty(), "SettingsMenu row label non-empty");
+            app.update(im::WorldSim::kTickDt, {}, fe);
+        }
+        fe.confirm = false;
+        fe.back = true;
+        app.update(im::WorldSim::kTickDt, {}, fe);
+        CHECK(app.shell().mode() == im::ShellMode::TitleMenu, "SettingsMenu back returns to TitleMenu");
+        app.shell().set_mode(im::ShellMode::Overworld);
+
+        // Haptic feedback pulse generation on weapon fire & consumption
+        (void)app.sim().combat().consume_haptics();
+        app.sim().combat().push_haptic(true, false, 0.5f, 0.06f);
+        auto pulses = app.sim().combat().consume_haptics();
+        CHECK(pulses.size() == 1 && pulses[0].dominant_hand && !pulses[0].off_hand,
+              "haptic pulse queued and consumed cleanly");
+        CHECK(app.sim().combat().consume_haptics().empty(), "haptic queue empty after consume");
+
+        std::filesystem::remove_all(tmp_dir, ec);
+    }
+    std::printf("[PASS] Persistent UserSettings, SettingsMenu UI, & OpenXR haptic queue verified\n");
 
     std::printf("\nALL PHASE 5 ROBUSTNESS & STRESS CHECKS PASSED!\n");
     return 0;

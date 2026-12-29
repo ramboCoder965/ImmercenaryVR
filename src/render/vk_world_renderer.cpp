@@ -899,24 +899,34 @@ void VkWorldRenderer::build_fx_geometry(const WorldSim& sim, float alpha, const 
         push_octahedron(c, 2.2f + 0.25f * std::sin(t * 10.0f), t * 4.0f, {0.35f, 0.85f, 1.0f, 0.42f});
     }
 
-    // 4. 6DoF VR Cyber-Arm / Emitter & Aiming Laser on Dominant (Right) Hand + Left Wrist Cuff
-    if (vr_hands && vr_hands->right_valid) {
-        glm::vec3 fwd = vr_hands->right_rot * glm::vec3(0.0f, 0.0f, -1.0f);
-        glm::vec3 emitter_center = vr_hands->right_pos_m - fwd * 0.04f;
-        glm::vec3 muzzle = vr_hands->right_pos_m + fwd * 0.14f;
-        glm::vec4 wcol = weapon_fx_color(sim.active_weapon_id(), true);
+    // 4. 6DoF VR Cyber-Arm / Emitter & Aiming Laser on Dominant Hand + Off-Hand Wrist Cuff
+    if (vr_hands) {
+        const bool dom_valid = vr_hands->left_handed ? vr_hands->left_valid : vr_hands->right_valid;
+        const glm::vec3 dom_pos = vr_hands->left_handed ? vr_hands->left_pos_m : vr_hands->right_pos_m;
+        const glm::quat dom_rot = vr_hands->left_handed ? vr_hands->left_rot : vr_hands->right_rot;
 
-        // Sleek dark metallic cyber-emitter housing + glowing barrel core
-        push_box(emitter_center, vr_hands->right_rot, {0.032f, 0.028f, 0.11f}, {0.14f, 0.18f, 0.24f, 0.95f});
-        push_box(vr_hands->right_pos_m + fwd * 0.09f, vr_hands->right_rot, {0.014f, 0.014f, 0.055f}, wcol);
+        const bool off_valid = vr_hands->left_handed ? vr_hands->right_valid : vr_hands->left_valid;
+        const glm::vec3 off_pos = vr_hands->left_handed ? vr_hands->right_pos_m : vr_hands->left_pos_m;
+        const glm::quat off_rot = vr_hands->left_handed ? vr_hands->right_rot : vr_hands->left_rot;
 
-        // Aiming laser sight extending from muzzle along 6DoF hand aim ray
-        glm::vec3 laser_end = muzzle + fwd * vr_hands->laser_length_m;
-        push_beam(muzzle, laser_end, 0.0045f, {wcol.r, wcol.g, wcol.b, 0.55f});
-    }
-    if (vr_hands && vr_hands->left_valid) {
-        // Off-hand cyber-wrist housing behind the diegetic wrist display
-        push_box(vr_hands->left_pos_m, vr_hands->left_rot, {0.038f, 0.020f, 0.065f}, {0.12f, 0.16f, 0.22f, 0.92f});
+        if (dom_valid) {
+            glm::vec3 fwd = dom_rot * glm::vec3(0.0f, 0.0f, -1.0f);
+            glm::vec3 emitter_center = dom_pos - fwd * 0.04f;
+            glm::vec3 muzzle = dom_pos + fwd * 0.14f;
+            glm::vec4 wcol = weapon_fx_color(sim.active_weapon_id(), true);
+
+            // Sleek dark metallic cyber-emitter housing + glowing barrel core
+            push_box(emitter_center, dom_rot, {0.032f, 0.028f, 0.11f}, {0.14f, 0.18f, 0.24f, 0.95f});
+            push_box(dom_pos + fwd * 0.09f, dom_rot, {0.014f, 0.014f, 0.055f}, wcol);
+
+            // Aiming laser sight extending from muzzle along 6DoF hand aim ray
+            glm::vec3 laser_end = muzzle + fwd * vr_hands->laser_length_m;
+            push_beam(muzzle, laser_end, 0.0045f, {wcol.r, wcol.g, wcol.b, 0.55f});
+        }
+        if (off_valid) {
+            // Off-hand cyber-wrist housing behind the diegetic wrist display
+            push_box(off_pos, off_rot, {0.038f, 0.020f, 0.065f}, {0.12f, 0.16f, 0.22f, 0.92f});
+        }
     }
 
     fx_index_count_ = static_cast<uint32_t>(fx_inds_cpu_.size());

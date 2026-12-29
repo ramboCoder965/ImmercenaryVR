@@ -38,6 +38,10 @@ public:
                            const CinepakPlayer& film,
                            const DoasysEngine& doasys);
 
+    // Composite & upload zero-asset Missing-Disc setup panel (works even before any retail disc is loaded!)
+    void update_missing_disc(VkContext& vk, const std::string& expected_path,
+                             const std::string& detail = {});
+
     // Desktop 2D presentation (letterboxed 4:3)
     void record_draw_2d(VkCommandBuffer cb, VkExtent2D extent) const;
 
@@ -63,9 +67,12 @@ private:
     void fill_rect(int x, int y, int w, int h, uint8_t r, uint8_t g, uint8_t b, uint8_t a);
     void stroke_rect(int x, int y, int w, int h, uint8_t r, uint8_t g, uint8_t b, uint8_t a);
     void blit_scaled(const RgbaImage& img, int dx, int dy, int dw, int dh);
+    void draw_builtin_text(int x, int y, const char* text, uint8_t r, uint8_t g, uint8_t b, int scale = 1);
+    void upload_canvas(VkContext& vk);
 
     void render_title_menu(const GameShell& shell, const FontBank& fonts);
     void render_save_load(const GameShell& shell, const FontBank& fonts);
+    void render_settings(const GameShell& shell, const FontBank& fonts);
     void render_film(const CinepakPlayer& film, const FontBank& fonts);
     void render_stats(const GameShell& shell, const SaveState& save, const FontBank& fonts);
     void render_doasys(const DoasysEngine& doasys, const SaveState& save, const FontBank& fonts);

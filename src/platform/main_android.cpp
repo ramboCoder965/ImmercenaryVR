@@ -76,14 +76,18 @@ void android_main(struct android_app* app) {
         world_app.shell().set_save_dir(fs::path(app->activity->externalDataPath) / "saves");
     }
 
+    std::string expected_disc_path = "/sdcard/Android/data/org.immercenary.vr/files/immercenary.bin";
+    if (app->activity && app->activity->externalDataPath) {
+        expected_disc_path = (fs::path(app->activity->externalDataPath) / "immercenary.bin").string();
+    }
+
     bool disc_ok = vfs.open_first_valid(android_disc_candidates(app));
     if (disc_ok) {
         disc_ok = world_app.load_assets(vfs, false);  // Start at Title Menu in VR Theater!
         if (disc_ok) world_app.audio().start_device();
     } else {
         IM_LOGW("Android disc not found (%s). Push disc image to %s",
-                vfs.last_error().c_str(),
-                (app->activity && app->activity->externalDataPath) ? app->activity->externalDataPath : "externalDataPath");
+                vfs.last_error().c_str(), expected_disc_path.c_str());
     }
 
     im::VkContext vk;
@@ -98,13 +102,16 @@ void android_main(struct android_app* app) {
     }
 
     bool gpu_ok = disc_ok && world_app.init_gpu(vk);
-    if (disc_ok && !gpu_ok) {
-        IM_LOGE("Failed to initialize Vulkan renderer on Android");
+    bool missing_ui_ready = false;
+    if (!gpu_ok) {
+        missing_ui_ready = world_app.frontend().init_gpu(vk);
+        if (disc_ok) IM_LOGE("Failed to initialize Vulkan renderer on Android");
     }
 
     using Clock = std::chrono::steady_clock;
     auto t0 = Clock::now();
     auto prev = t0;
+    auto last_disc_poll = t0;
 
     while (app->destroyRequested == 0) {
         int events = 0;
@@ -124,8 +131,24 @@ void android_main(struct android_app* app) {
             prev = now;
             float elapsed = std::chrono::duration<float>(now - t0).count();
 
+            // Auto-detect newly copied retail disc image every 2 seconds while Missing-Disc screen is shown
+            if (!disc_ok && std::chrono::duration<float>(now - last_disc_poll).count() >= 2.0f) {
+                last_disc_poll = now;
+                if (vfs.open_first_valid(android_disc_candidates(app)) && world_app.load_assets(vfs, false)) {
+                    if (missing_ui_ready) {
+                        world_app.frontend().shutdown_gpu(vk);
+                        missing_ui_ready = false;
+                    }
+                    world_app.audio().start_device();
+                    disc_ok = true;
+                    gpu_ok = world_app.init_gpu(vk);
+                    IM_LOGI("Hot-loaded retail disc image cleanly!");
+                }
+            }
+
             im::PlayerInput in{};
-            xr.poll_input(in, gpu_ok ? &world_app.sim() : nullptr);
+            const im::UserSettings* cfg = &world_app.shell().settings();
+            xr.poll_input(in, gpu_ok ? &world_app.sim() : nullptr, cfg);
             im::FrontendInput fe{};
             fe.up = in.menu_up;
             fe.down = in.menu_down;
@@ -136,13 +159,14 @@ void android_main(struct android_app* app) {
             float alpha = (gpu_ok && xr.is_focused()) ? world_app.update(dt, in, fe) : 0.0f;
             if (gpu_ok) {
                 xr.set_target_120hz(world_app.shell().high_refresh_120hz());
+                xr.apply_haptics(world_app.sim().combat().consume_haptics(), cfg);
                 world_app.sync_gpu_world(vk);
             }
 
             if (!xr.render_world_frame(vk,
                                        gpu_ok ? &world_app.renderer() : nullptr,
                                        gpu_ok ? &world_app.hud() : nullptr,
-                                       gpu_ok ? &world_app.frontend() : nullptr,
+                                       (gpu_ok || missing_ui_ready) ? &world_app.frontend() : nullptr,
                                        gpu_ok ? &world_app.shell() : nullptr,
                                        gpu_ok ? &world_app.film() : nullptr,
                                        gpu_ok ? &world_app.doasys() : nullptr,
@@ -150,13 +174,18 @@ void android_main(struct android_app* app) {
                                        gpu_ok ? &world_app.floor() : nullptr,
                                        gpu_ok ? &world_app.radar() : nullptr,
                                        gpu_ok ? &world_app.sim() : nullptr,
-                                       alpha, elapsed)) {
+                                       alpha, elapsed, cfg,
+                                       gpu_ok ? nullptr : expected_disc_path.c_str())) {
                 break;
             }
         }
     }
 
-    world_app.shutdown_gpu(vk);
+    if (gpu_ok) {
+        world_app.shutdown_gpu(vk);
+    } else if (missing_ui_ready) {
+        world_app.frontend().shutdown_gpu(vk);
+    }
     xr.shutdown(vk);
     IM_LOGI("Immercenary VR exiting cleanly.");
 }

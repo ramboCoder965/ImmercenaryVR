@@ -3,6 +3,7 @@ name: Build ImmercenaryVR
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
   workflow_dispatch:
@@ -40,6 +41,44 @@ jobs:
           path: |
             build/linux-x64-release/immercenary
             build/linux-x64-release/_deps/openxr_sdk-build/src/loader/libopenxr_loader.so*
+
+  linux-arm64-steamframe:
+    name: Linux ARM64 (Valve Steam Frame SteamOS 3 + OpenXR)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install build & Vulkan/SDL3 dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang ninja-build cmake pkg-config \
+            libvulkan-dev libgl-dev libegl-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev \
+            libwayland-dev libxkbcommon-dev libdrm-dev libgbm-dev \
+            libasound2-dev libpulse-dev
+
+      - name: Configure Steam Frame Linux ARM64 Release
+        run: |
+          cmake -G Ninja -S . -B build/linux-arm64 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DIM_ENABLE_VR=ON
+
+      - name: Build Steam Frame Linux ARM64 Release
+        run: cmake --build build/linux-arm64 --target immercenary
+
+      - name: Upload Steam Frame Linux ARM64 binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: immercenary-linux-arm64-steamframe
+          path: |
+            build/linux-arm64/immercenary
+            build/linux-arm64/_deps/openxr_sdk-build/src/loader/libopenxr_loader.so*
 
   windows-x64:
     name: Windows x64 (MSVC + Vulkan + OpenXR)
@@ -119,3 +158,33 @@ jobs:
         with:
           name: immercenary-vr-arm64-apk
           path: platforms/android/app/build/outputs/apk/debug/app-debug.apk
+
+  release:
+    name: Publish GitHub Release (Tags v*)
+    needs: [ linux-x64, linux-arm64-steamframe, windows-x64, android-arm64 ]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+
+      - name: Package release archives
+        run: |
+          mkdir -p release-out
+          tar -czf release-out/immercenary-linux-x64.tar.gz -C release-artifacts/immercenary-linux-x64 .
+          tar -czf release-out/immercenary-linux-arm64-steamframe.tar.gz -C release-artifacts/immercenary-linux-arm64-steamframe .
+          (cd release-artifacts/immercenary-windows-x64 && zip -r ../../release-out/immercenary-windows-x64.zip .)
+          cp release-artifacts/immercenary-vr-arm64-apk/app-debug.apk release-out/immercenary-vr-arm64.apk
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          gh release create "$TAG" release-out/* \
+            --title "ImmercenaryVR $TAG" \
+            --notes "Automated multi-platform build of ImmercenaryVR (Linux x64, Valve Steam Frame Linux ARM64, Windows x64, and Meta Quest 3 / Steam Frame Lepton ARM64 APK). Supply your own legally owned retail Immercenary (3DO) disc image."

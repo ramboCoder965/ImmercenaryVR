@@ -26,6 +26,10 @@ bool OverworldApp::load_assets(const OperaVfs& vfs, bool start_in_overworld) {
     sim_.set_audio(&audio_);
     sim_.init(world_, movers_b3d_, floor_, radar_, 1);
     shell_.refresh_save_slots();
+    shell_.load_settings();
+    Localization::instance().set_language(shell_.settings().english_language ? Language::English
+                                                                             : Language::Original);
+    audio_.set_master_volume(shell_.settings().master_volume);
     shell_.set_mode(start_in_overworld ? ShellMode::Overworld : ShellMode::TitleMenu);
     shell_.set_in_active_game(start_in_overworld);
 
@@ -216,15 +220,39 @@ void OverworldApp::handle_frontend_input(const FrontendInput& fe) {
                         start_new_jump(2, false);
                     }
                     break;
-                case 5:  // Language toggle (English / Original)
-                    Localization::instance().toggle_language();
+                case 5:  // VR & System Settings submenu
+                    shell_.set_menu_cursor(0);
+                    shell_.set_mode(ShellMode::SettingsMenu);
                     break;
-                case 6:  // Optional 120 FPS High-Refresh Mode
+                case 6:  // Optional 120 FPS High-Refresh Mode quick toggle
                     shell_.toggle_high_refresh_120hz();
                     break;
                 default:
                     break;
             }
+        }
+        return;
+    }
+
+    if (m == ShellMode::SettingsMenu) {
+        if (fe.back) {
+            shell_.save_settings();
+            shell_.set_menu_cursor(5);
+            shell_.set_mode(ShellMode::TitleMenu);
+            return;
+        }
+        if (fe.up) {
+            shell_.set_menu_cursor((shell_.menu_cursor() + UserSettings::kRowCount - 1) % UserSettings::kRowCount);
+        }
+        if (fe.down) {
+            shell_.set_menu_cursor((shell_.menu_cursor() + 1) % UserSettings::kRowCount);
+        }
+        if (fe.confirm) {
+            shell_.settings().cycle_row(shell_.menu_cursor(), 1);
+            Localization::instance().set_language(shell_.settings().english_language ? Language::English
+                                                                                     : Language::Original);
+            audio_.set_master_volume(shell_.settings().master_volume);
+            shell_.save_settings();
         }
         return;
     }
@@ -314,13 +342,26 @@ void OverworldApp::handle_frontend_input(const FrontendInput& fe) {
 
 void OverworldApp::update_ambient_audio() {
     audio_.set_music_enabled(sim_.save().music_on());
+    audio_.set_master_volume(shell_.settings().master_volume);
     ShellMode m = shell_.mode();
-    if (m == ShellMode::TitleMenu || m == ShellMode::SaveLoadMenu || m == ShellMode::StatsScreen) {
+    if (m == ShellMode::TitleMenu || m == ShellMode::SaveLoadMenu ||
+        m == ShellMode::SettingsMenu || m == ShellMode::StatsScreen) {
         audio_.set_spire_synth(SpireSynthKind::None, 0.0f);
         if (vfs_ && sim_.save().music_on()) {
             audio_.play_music(*vfs_, "Perfect/Music/Menu.music", true);
         }
+    } else if (m == ShellMode::BossEncounter || m == ShellMode::FinalEncounter) {
+        // High-energy retail soundtrack during Lieutenant Boss & Perfect One battles
+        if (vfs_ && sim_.save().music_on()) {
+            audio_.play_music(*vfs_, "Perfect/Music/Intro.music", true);
+        }
+        if (m == ShellMode::FinalEncounter) {
+            audio_.set_spire_synth(SpireSynthKind::BadSpire, 0.30f);
+        } else {
+            audio_.set_spire_synth(SpireSynthKind::None, 0.0f);
+        }
     } else if (m == ShellMode::Overworld) {
+        audio_.stop_music();
         // Gentle procedural spire synth when approaching central DOAsys Spire (0, 0)
         float dist_spire = std::hypot(sim_.player_x(), sim_.player_y());
         if (dist_spire < 120.0f) {

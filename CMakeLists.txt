@@ -80,6 +80,7 @@ endif()
 # ---------------------------------------------------------------------------
 set(IM_CORE_SOURCES
     src/core/localization.cpp
+    src/core/settings.cpp
     src/assets/opera_vfs.cpp
     src/assets/b3d_loader.cpp
     src/assets/cel_assets.cpp

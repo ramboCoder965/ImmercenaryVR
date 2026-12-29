@@ -24,6 +24,7 @@
 #include "assets/b3d_loader.h"
 #include "assets/cel_assets.h"
 #include "assets/radar_maps.h"
+#include "core/settings.h"
 #include "game/world_sim.h"
 #include "render/vk_context.h"
 #include "render/vk_frontend.h"
@@ -58,10 +59,14 @@ public:
     bool init(VkContext& vk_ctx);
     bool poll_events();
 
-    // Sync OpenXR controller actions + 6DoF hand aim ray -> PlayerInput.
-    void poll_input(PlayerInput& out, const WorldSim* sim = nullptr);
+    // Sync OpenXR controller actions + 6DoF hand aim ray -> PlayerInput (respecting VR comfort settings).
+    void poll_input(PlayerInput& out, const WorldSim* sim = nullptr, const UserSettings* settings = nullptr);
 
-    // Render one stereoscopic 6DoF VR frame of the 3D overworld (or floating VR theater for front-end/films/DOAsys).
+    // Trigger haptic vibration on dominant / off-hand controller (honors settings.haptics_enabled).
+    void apply_haptics(const std::vector<HapticPulse>& pulses, const UserSettings* settings = nullptr);
+    void trigger_haptic(bool left_hand, bool right_hand, float amplitude, float duration_sec, float freq_hz = 0.0f);
+
+    // Render one stereoscopic 6DoF VR frame of the 3D overworld, floating VR theater, or missing-disc panel.
     bool render_world_frame(VkContext& vk_ctx,
                             VkWorldRenderer* renderer,
                             VkHud* hud,
@@ -74,7 +79,9 @@ public:
                             const RadarMaps* radar,
                             const WorldSim* sim,
                             float alpha,
-                            float time_sec);
+                            float time_sec,
+                            const UserSettings* settings = nullptr,
+                            const char* missing_disc_path = nullptr);
 
     bool is_session_running() const { return session_running_; }
     bool is_focused() const { return session_state_ == XR_SESSION_STATE_FOCUSED; }
@@ -122,12 +129,15 @@ private:
     XrAction turn_action_ = XR_NULL_HANDLE;
     XrAction sprint_action_ = XR_NULL_HANDLE;
     XrAction fire_action_ = XR_NULL_HANDLE;
+    XrAction left_fire_action_ = XR_NULL_HANDLE;
     XrAction cycle_weapon_action_ = XR_NULL_HANDLE;
     XrAction toggle_map_action_ = XR_NULL_HANDLE;
     XrAction pause_action_ = XR_NULL_HANDLE;
     XrAction right_aim_pose_action_ = XR_NULL_HANDLE;
     XrAction left_aim_pose_action_ = XR_NULL_HANDLE;
     XrAction eye_gaze_pose_action_ = XR_NULL_HANDLE;
+    XrAction right_haptic_action_ = XR_NULL_HANDLE;
+    XrAction left_haptic_action_ = XR_NULL_HANDLE;
     XrSpace right_aim_space_ = XR_NULL_HANDLE;
     XrSpace left_aim_space_ = XR_NULL_HANDLE;
     XrSpace eye_gaze_space_ = XR_NULL_HANDLE;
@@ -155,6 +165,7 @@ private:
 
     XrTime last_display_time_ = 0;
     VrHandVisual last_hands_{};
+    float motion_vignette_alpha_ = 0.0f;
 
     std::vector<XrViewConfigurationView> config_views_;
     std::vector<XrSwapchainData> swapchains_;

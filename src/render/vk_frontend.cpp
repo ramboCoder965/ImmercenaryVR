@@ -337,14 +337,14 @@ void VkFrontend::render_title_menu(const GameShell& shell, const FontBank& fonts
     const ImmerFont& sm = fonts.mon8.is_loaded() ? fonts.mon8 : fonts.mon6;
     const auto& loc = Localization::instance();
 
-    // 7 items: 5 original + Language toggle + Optional 120 FPS mode
+    // 7 items: 5 original + Settings submenu + Optional 120 FPS quick toggle
     const char* items[7] = {
         loc.resolve("menu.new_jump", "New Jump"),
         loc.resolve("menu.resume", "Resume"),
         loc.resolve("menu.save", "Save..."),
         loc.resolve("menu.load", "Load..."),
         loc.resolve("menu.practice", "Practice"),
-        loc.language_label(),
+        loc.resolve("menu.settings", "SETTINGS / VR..."),
         shell.high_refresh_120hz() ? "FPS MODE: 120 HZ" : "FPS MODE: 90/STD",
     };
     bool enabled[7] = {
@@ -404,6 +404,95 @@ void VkFrontend::render_save_load(const GameShell& shell, const FontBank& fonts)
                      sel ? 255 : 185, sel ? 255 : 220, sel ? 180 : 240);
     }
     sm.draw_text(canvas_.data(), kW, kH, 62, 202, "ENTER CONFIRM   ESC BACK", 150, 205, 225);
+}
+
+void VkFrontend::draw_builtin_text(int x, int y, const char* text,
+                                   uint8_t r, uint8_t g, uint8_t b, int scale) {
+    // Compact zero-dependency 5x7 uppercase/ASCII bitmap font for Missing-Disc & fallback UI
+    static constexpr uint8_t kGlyphs[][7] = {
+        // Space (32)
+        {0x00,0x00,0x00,0x00,0x00,0x00,0x00},
+        // ! " # $ % & ' ( ) * + , - . /
+        {0x04,0x04,0x04,0x04,0x04,0x00,0x04}, {0x0A,0x0A,0x00,0x00,0x00,0x00,0x00},
+        {0x0A,0x1F,0x0A,0x1F,0x0A,0x00,0x00}, {0x04,0x0F,0x14,0x0E,0x05,0x1E,0x04},
+        {0x18,0x19,0x02,0x04,0x08,0x13,0x03}, {0x08,0x14,0x14,0x08,0x15,0x12,0x0D},
+        {0x04,0x04,0x00,0x00,0x00,0x00,0x00}, {0x02,0x04,0x08,0x08,0x08,0x04,0x02},
+        {0x08,0x04,0x02,0x02,0x02,0x04,0x08}, {0x00,0x04,0x15,0x0E,0x15,0x04,0x00},
+        {0x00,0x04,0x04,0x1F,0x04,0x04,0x00}, {0x00,0x00,0x00,0x00,0x00,0x04,0x08},
+        {0x00,0x00,0x00,0x1F,0x00,0x00,0x00}, {0x00,0x00,0x00,0x00,0x00,0x0C,0x0C},
+        {0x01,0x02,0x02,0x04,0x08,0x08,0x10},
+        // 0..9 (48..57)
+        {0x0E,0x11,0x13,0x15,0x19,0x11,0x0E}, {0x04,0x0C,0x04,0x04,0x04,0x04,0x0E},
+        {0x0E,0x11,0x01,0x06,0x08,0x10,0x1F}, {0x1E,0x01,0x01,0x0E,0x01,0x01,0x1E},
+        {0x02,0x06,0x0A,0x12,0x1F,0x02,0x02}, {0x1F,0x10,0x1E,0x01,0x01,0x11,0x0E},
+        {0x06,0x08,0x10,0x1E,0x11,0x11,0x0E}, {0x1F,0x01,0x02,0x04,0x08,0x08,0x08},
+        {0x0E,0x11,0x11,0x0E,0x11,0x11,0x0E}, {0x0E,0x11,0x11,0x0F,0x01,0x02,0x0C},
+        // : ; < = > ? @ (58..64)
+        {0x00,0x0C,0x0C,0x00,0x0C,0x0C,0x00}, {0x00,0x04,0x04,0x00,0x04,0x04,0x08},
+        {0x02,0x04,0x08,0x10,0x08,0x04,0x02}, {0x00,0x00,0x1F,0x00,0x1F,0x00,0x00},
+        {0x08,0x04,0x02,0x01,0x02,0x04,0x08}, {0x0E,0x11,0x02,0x04,0x04,0x00,0x04},
+        {0x0E,0x11,0x17,0x15,0x17,0x10,0x0E},
+        // A..Z (65..90)
+        {0x0E,0x11,0x11,0x1F,0x11,0x11,0x11}, {0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E},
+        {0x0E,0x11,0x10,0x10,0x10,0x11,0x0E}, {0x1C,0x12,0x11,0x11,0x11,0x12,0x1C},
+        {0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F}, {0x1F,0x10,0x10,0x1E,0x10,0x10,0x10},
+        {0x0E,0x11,0x10,0x17,0x11,0x11,0x0F}, {0x11,0x11,0x11,0x1F,0x11,0x11,0x11},
+        {0x0E,0x04,0x04,0x04,0x04,0x04,0x0E}, {0x07,0x02,0x02,0x02,0x02,0x12,0x0C},
+        {0x11,0x12,0x14,0x18,0x14,0x12,0x11}, {0x10,0x10,0x10,0x10,0x10,0x10,0x1F},
+        {0x11,0x1B,0x15,0x15,0x11,0x11,0x11}, {0x11,0x19,0x15,0x13,0x11,0x11,0x11},
+        {0x0E,0x11,0x11,0x11,0x11,0x11,0x0E}, {0x1E,0x11,0x11,0x1E,0x10,0x10,0x10},
+        {0x0E,0x11,0x11,0x11,0x15,0x12,0x0D}, {0x1E,0x11,0x11,0x1E,0x14,0x12,0x11},
+        {0x0F,0x10,0x10,0x0E,0x01,0x01,0x1E}, {0x1F,0x04,0x04,0x04,0x04,0x04,0x04},
+        {0x11,0x11,0x11,0x11,0x11,0x11,0x0E}, {0x11,0x11,0x11,0x11,0x0A,0x0A,0x04},
+        {0x11,0x11,0x11,0x15,0x15,0x1B,0x11}, {0x11,0x11,0x0A,0x04,0x0A,0x11,0x11},
+        {0x11,0x11,0x0A,0x04,0x04,0x04,0x04}, {0x1F,0x01,0x02,0x04,0x08,0x10,0x1F},
+        // [ \ ] ^ _ (91..95)
+        {0x0E,0x08,0x08,0x08,0x08,0x08,0x0E}, {0x10,0x08,0x08,0x04,0x02,0x02,0x01},
+        {0x0E,0x02,0x02,0x02,0x02,0x02,0x0E}, {0x04,0x0A,0x11,0x00,0x00,0x00,0x00},
+        {0x00,0x00,0x00,0x00,0x00,0x00,0x1F},
+    };
+    if (!text) return;
+    int cx = x;
+    for (const char* p = text; *p; ++p) {
+        unsigned char c = static_cast<unsigned char>(*p);
+        if (c >= 'a' && c <= 'z') c = static_cast<unsigned char>(c - 'a' + 'A');
+        if (c >= 32 && c <= 95) {
+            const uint8_t* rows = kGlyphs[c - 32];
+            for (int ry = 0; ry < 7; ++ry) {
+                for (int rx = 0; rx < 5; ++rx) {
+                    if (rows[ry] & (1u << (4 - rx))) {
+                        fill_rect(cx + rx * scale, y + ry * scale, scale, scale, r, g, b, 255);
+                    }
+                }
+            }
+        }
+        cx += 6 * scale;
+    }
+}
+
+void VkFrontend::render_settings(const GameShell& shell, const FontBank& fonts) {
+    clear(6, 12, 22, 255);
+    if (!title_screen_.rgba.empty()) blit_scaled(title_screen_, 0, 0, kW, kH);
+    fill_rect(28, 14, 264, 212, 6, 14, 28, 232);
+    stroke_rect(28, 14, 264, 212, 75, 220, 250, 255);
+
+    const ImmerFont& mf = fonts.menu2.is_loaded() ? fonts.menu2 : fonts.menu;
+    const ImmerFont& sm = fonts.mon8.is_loaded() ? fonts.mon8 : fonts.mon6;
+    mf.draw_text(canvas_.data(), kW, kH, 68, 20, "VR & SYSTEM SETTINGS", 100, 245, 255);
+
+    const auto& st = shell.settings();
+    for (int i = 0; i < UserSettings::kRowCount; ++i) {
+        int y = 40 + i * 17;
+        bool sel = (shell.menu_cursor() == i);
+        if (sel) {
+            fill_rect(36, y - 2, 248, 15, 24, 95, 135, 225);
+            stroke_rect(36, y - 2, 248, 15, 100, 245, 255, 255);
+        }
+        std::string label = st.format_row(i);
+        sm.draw_text(canvas_.data(), kW, kH, 44, y + 1, label.c_str(),
+                     sel ? 255 : 185, sel ? 255 : 220, sel ? 180 : 240);
+    }
+    sm.draw_text(canvas_.data(), kW, kH, 44, 212, "ENTER/A TOGGLE   ESC/B SAVE & BACK", 150, 205, 225);
 }
 
 void VkFrontend::render_film(const CinepakPlayer& film, const FontBank& fonts) {
@@ -571,23 +660,8 @@ void VkFrontend::render_doasys(const DoasysEngine& doasys, const SaveState& save
     }
 }
 
-void VkFrontend::update_and_upload(VkContext& vk,
-                                   const GameShell& shell,
-                                   const SaveState& save,
-                                   const FontBank& fonts,
-                                   const CinepakPlayer& film,
-                                   const DoasysEngine& doasys) {
-    if (!gpu_ready_) return;
-
-    switch (shell.mode()) {
-        case ShellMode::TitleMenu:    render_title_menu(shell, fonts); break;
-        case ShellMode::SaveLoadMenu: render_save_load(shell, fonts); break;
-        case ShellMode::FilmTheater:  render_film(film, fonts); break;
-        case ShellMode::StatsScreen:  render_stats(shell, save, fonts); break;
-        case ShellMode::DoasysSpire:  render_doasys(doasys, save, fonts); break;
-        default:                      return;
-    }
-
+void VkFrontend::upload_canvas(VkContext& vk) {
+    if (!gpu_ready_ || !staging_mapped_) return;
     std::memcpy(staging_mapped_, canvas_.data(), canvas_.size());
     vk.submit_oneshot([&](VkCommandBuffer cb) {
         VkImageMemoryBarrier to_dst{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -610,6 +684,60 @@ void VkFrontend::update_and_upload(VkContext& vk,
         vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                              0, 0, nullptr, 0, nullptr, 1, &to_sh);
     });
+}
+
+void VkFrontend::update_missing_disc(VkContext& vk, const std::string& expected_path, const std::string& detail) {
+    if (!gpu_ready_) return;
+    clear(8, 12, 22, 255);
+    fill_rect(10, 12, 300, 216, 12, 20, 36, 245);
+    stroke_rect(10, 12, 300, 216, 65, 215, 250, 255);
+    fill_rect(12, 14, 296, 26, 20, 56, 86, 255);
+
+    draw_builtin_text(28, 22, "IMMERCENARY VR - DISC REQUIRED", 120, 248, 255, 1);
+    draw_builtin_text(20, 52, "NO COPYRIGHTED GAME DATA IS BUNDLED.", 255, 210, 120, 1);
+    draw_builtin_text(20, 68, "SUPPLY YOUR OWN RETAIL 3DO DISC IMAGE", 200, 230, 245, 1);
+    draw_builtin_text(20, 80, "(USA OR EUROPE .BIN / .IMG / .ISO):", 200, 230, 245, 1);
+
+    fill_rect(18, 98, 284, 46, 6, 12, 22, 255);
+    stroke_rect(18, 98, 284, 46, 95, 235, 255, 220);
+
+    // Wrap expected_path across up to 3 lines of 44 chars
+    const size_t max_cols = 44;
+    for (int line = 0; line < 3; ++line) {
+        size_t off = static_cast<size_t>(line) * max_cols;
+        if (off >= expected_path.size()) break;
+        std::string part = expected_path.substr(off, max_cols);
+        draw_builtin_text(24, 106 + line * 12, part.c_str(), 120, 255, 195, 1);
+    }
+
+    if (!detail.empty()) {
+        std::string d = detail.substr(0, max_cols);
+        draw_builtin_text(20, 156, d.c_str(), 245, 165, 110, 1);
+    }
+    draw_builtin_text(20, 178, "AUTO-DETECTING DISC EVERY 2 SECONDS...", 140, 230, 255, 1);
+    draw_builtin_text(20, 196, "PRESS ESC OR SYSTEM MENU TO EXIT.", 165, 195, 215, 1);
+
+    upload_canvas(vk);
+}
+
+void VkFrontend::update_and_upload(VkContext& vk,
+                                   const GameShell& shell,
+                                   const SaveState& save,
+                                   const FontBank& fonts,
+                                   const CinepakPlayer& film,
+                                   const DoasysEngine& doasys) {
+    if (!gpu_ready_) return;
+
+    switch (shell.mode()) {
+        case ShellMode::TitleMenu:    render_title_menu(shell, fonts); break;
+        case ShellMode::SaveLoadMenu: render_save_load(shell, fonts); break;
+        case ShellMode::SettingsMenu: render_settings(shell, fonts); break;
+        case ShellMode::FilmTheater:  render_film(film, fonts); break;
+        case ShellMode::StatsScreen:  render_stats(shell, save, fonts); break;
+        case ShellMode::DoasysSpire:  render_doasys(doasys, save, fonts); break;
+        default:                      return;
+    }
+    upload_canvas(vk);
 }
 
 void VkFrontend::record_draw_2d(VkCommandBuffer cb, VkExtent2D extent) const {

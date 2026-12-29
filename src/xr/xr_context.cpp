@@ -7,6 +7,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <string>
@@ -491,11 +492,14 @@ bool XrContext::create_actions() {
     if (!mk_action("turn", "Turn", XR_ACTION_TYPE_VECTOR2F_INPUT, turn_action_)) return false;
     if (!mk_action("sprint", "Sprint", XR_ACTION_TYPE_FLOAT_INPUT, sprint_action_)) return false;
     if (!mk_action("fire", "Fire", XR_ACTION_TYPE_FLOAT_INPUT, fire_action_)) return false;
+    if (!mk_action("left_fire", "Left Fire", XR_ACTION_TYPE_FLOAT_INPUT, left_fire_action_)) return false;
     if (!mk_action("cycle_weapon", "Cycle Weapon", XR_ACTION_TYPE_BOOLEAN_INPUT, cycle_weapon_action_)) return false;
     if (!mk_action("toggle_map", "Toggle Map", XR_ACTION_TYPE_BOOLEAN_INPUT, toggle_map_action_)) return false;
     if (!mk_action("pause", "Pause", XR_ACTION_TYPE_BOOLEAN_INPUT, pause_action_)) return false;
     if (!mk_action("right_aim_pose", "Right Hand Aim", XR_ACTION_TYPE_POSE_INPUT, right_aim_pose_action_)) return false;
     if (!mk_action("left_aim_pose", "Left Hand Aim", XR_ACTION_TYPE_POSE_INPUT, left_aim_pose_action_)) return false;
+    mk_action("right_haptic", "Right Haptic", XR_ACTION_TYPE_VIBRATION_OUTPUT, right_haptic_action_);
+    mk_action("left_haptic", "Left Haptic", XR_ACTION_TYPE_VIBRATION_OUTPUT, left_haptic_action_);
     if (ext_eye_gaze_ && eye_gaze_supported_) {
         mk_action("eye_gaze_pose", "Eye Gaze", XR_ACTION_TYPE_POSE_INPUT, eye_gaze_pose_action_);
     }
@@ -524,52 +528,63 @@ bool XrContext::create_actions() {
         xrSuggestInteractionProfileBindings(instance_, &sb);
     };
 
-    // Meta Quest 3 (Oculus Touch) — full 6DoF hand aiming + combat + HUD actions
+    // Meta Quest 3 (Oculus Touch) — full 6DoF hand aiming + combat + haptics + HUD actions
     suggest("/interaction_profiles/oculus/touch_controller", {
         {move_action_,           "/user/hand/left/input/thumbstick"},
         {turn_action_,           "/user/hand/right/input/thumbstick"},
         {sprint_action_,         "/user/hand/left/input/squeeze/value"},
         {fire_action_,           "/user/hand/right/input/trigger/value"},
+        {left_fire_action_,      "/user/hand/left/input/trigger/value"},
         {cycle_weapon_action_,   "/user/hand/right/input/a/click"},
         {toggle_map_action_,     "/user/hand/right/input/b/click"},
         {pause_action_,          "/user/hand/left/input/menu/click"},
         {right_aim_pose_action_, "/user/hand/right/input/aim/pose"},
         {left_aim_pose_action_,  "/user/hand/left/input/aim/pose"},
+        {right_haptic_action_,   "/user/hand/right/output/haptic"},
+        {left_haptic_action_,    "/user/hand/left/output/haptic"},
     });
 
-    // Valve Steam Frame (Roy controllers) — full split-gamepad + 6DoF aim bindings
-    // (Gracefully ignored on runtimes that don't advertise the Steam Frame profile yet)
+    // Valve Steam Frame (Roy controllers) — full split-gamepad + 6DoF aim + haptics
     suggest("/interaction_profiles/valve/steam_frame_controller", {
         {move_action_,           "/user/hand/left/input/thumbstick"},
         {turn_action_,           "/user/hand/right/input/thumbstick"},
         {sprint_action_,         "/user/hand/left/input/squeeze/value"},
         {fire_action_,           "/user/hand/right/input/trigger/value"},
+        {left_fire_action_,      "/user/hand/left/input/trigger/value"},
         {cycle_weapon_action_,   "/user/hand/right/input/a/click"},
         {toggle_map_action_,     "/user/hand/right/input/b/click"},
         {pause_action_,          "/user/hand/left/input/menu/click"},
         {right_aim_pose_action_, "/user/hand/right/input/aim/pose"},
         {left_aim_pose_action_,  "/user/hand/left/input/aim/pose"},
+        {right_haptic_action_,   "/user/hand/right/output/haptic"},
+        {left_haptic_action_,    "/user/hand/left/output/haptic"},
     });
 
     // Valve Index / SteamVR / Steam Frame fallback
     suggest("/interaction_profiles/valve/index_controller", {
         {move_action_,           "/user/hand/left/input/thumbstick"},
         {turn_action_,           "/user/hand/right/input/thumbstick"},
-        {sprint_action_,         "/user/hand/left/input/trigger/value"},
+        {sprint_action_,         "/user/hand/left/input/squeeze/value"},
         {fire_action_,           "/user/hand/right/input/trigger/value"},
+        {left_fire_action_,      "/user/hand/left/input/trigger/value"},
         {cycle_weapon_action_,   "/user/hand/right/input/a/click"},
         {toggle_map_action_,     "/user/hand/right/input/b/click"},
         {pause_action_,          "/user/hand/left/input/b/click"},
         {right_aim_pose_action_, "/user/hand/right/input/aim/pose"},
         {left_aim_pose_action_,  "/user/hand/left/input/aim/pose"},
+        {right_haptic_action_,   "/user/hand/right/output/haptic"},
+        {left_haptic_action_,    "/user/hand/left/output/haptic"},
     });
 
     // Khronos Simple Controller baseline fallback
     suggest("/interaction_profiles/khr/simple_controller", {
         {fire_action_,           "/user/hand/right/input/select/click"},
+        {left_fire_action_,      "/user/hand/left/input/select/click"},
         {pause_action_,          "/user/hand/left/input/menu/click"},
         {right_aim_pose_action_, "/user/hand/right/input/aim/pose"},
         {left_aim_pose_action_,  "/user/hand/left/input/aim/pose"},
+        {right_haptic_action_,   "/user/hand/right/output/haptic"},
+        {left_haptic_action_,    "/user/hand/left/output/haptic"},
     });
 
     // Eye Gaze Interaction (Steam Frame / eye-tracked headsets)
@@ -639,9 +654,43 @@ void XrContext::locate_hand_poses(XrTime display_time, const glm::vec3& rig_pos,
     }
 }
 
-void XrContext::poll_input(PlayerInput& out, const WorldSim* sim) {
+void XrContext::trigger_haptic(bool left_hand, bool right_hand, float amplitude, float duration_sec, float freq_hz) {
+    if (!session_running_ || session_ == XR_NULL_HANDLE) return;
+    XrHapticVibration vib{XR_TYPE_HAPTIC_VIBRATION};
+    vib.amplitude = std::clamp(amplitude, 0.0f, 1.0f);
+    vib.duration = static_cast<XrDuration>(std::clamp(duration_sec, 0.01f, 0.5f) * 1e9);
+    vib.frequency = (freq_hz > 0.0f) ? freq_hz : XR_FREQUENCY_UNSPECIFIED;
+
+    auto send = [&](XrAction act) {
+        if (act == XR_NULL_HANDLE) return;
+        XrHapticActionInfo hai{XR_TYPE_HAPTIC_ACTION_INFO};
+        hai.action = act;
+        xrApplyHapticFeedback(session_, &hai, reinterpret_cast<const XrHapticBaseHeader*>(&vib));
+    };
+    if (left_hand) send(left_haptic_action_);
+    if (right_hand) send(right_haptic_action_);
+}
+
+void XrContext::apply_haptics(const std::vector<HapticPulse>& pulses, const UserSettings* settings) {
+    if (pulses.empty()) return;
+    if (settings && !settings->haptics_enabled) return;
+    const bool left_handed = (settings && settings->left_handed);
+    for (const auto& p : pulses) {
+        bool do_left = left_handed ? p.dominant_hand : p.off_hand;
+        bool do_right = left_handed ? p.off_hand : p.dominant_hand;
+        trigger_haptic(do_left, do_right, p.amplitude, p.duration_sec, p.frequency_hz);
+    }
+}
+
+void XrContext::poll_input(PlayerInput& out, const WorldSim* sim, const UserSettings* settings) {
     out = {};
     if (!session_running_ || action_set_ == XR_NULL_HANDLE) return;
+
+    const bool left_handed = (settings && settings->left_handed);
+    const bool smooth_turn = (settings && settings->smooth_turn);
+    const float snap_deg = settings ? static_cast<float>(settings->snap_turn_deg) : 30.0f;
+    const float smooth_dps = settings ? settings->smooth_turn_dps : 95.0f;
+    const bool use_vignette = (!settings || settings->comfort_vignette);
 
     XrActiveActionSet aas{action_set_, XR_NULL_PATH};
     XrActionsSyncInfo asi{XR_TYPE_ACTIONS_SYNC_INFO};
@@ -658,7 +707,7 @@ void XrContext::poll_input(PlayerInput& out, const WorldSim* sim) {
         float sy = std::abs(move_st.currentState.y) > 0.15f ? move_st.currentState.y : 0.0f;
         out.move_right = sx;
         out.move_forward = sy;
-        // Left stick vertical navigates pause menu
+        // Left stick vertical navigates pause / title / settings menus
         if (!menu_vert_latched_ && std::abs(sy) > 0.65f) {
             if (sy > 0.0f) out.menu_up = true;
             else out.menu_down = true;
@@ -670,24 +719,41 @@ void XrContext::poll_input(PlayerInput& out, const WorldSim* sim) {
 
     XrActionStateVector2f turn_st{XR_TYPE_ACTION_STATE_VECTOR2F};
     gi.action = turn_action_;
+    float turn_mag = 0.0f;
     if (XR_SUCCEEDED(xrGetActionStateVector2f(session_, &gi, &turn_st)) && turn_st.isActive) {
         float tx = turn_st.currentState.x;
-        if (!snap_turn_latched_ && std::abs(tx) > 0.65f) {
-            out.snap_yaw_deg = (tx > 0.0f) ? -30.0f : 30.0f;
-            snap_turn_latched_ = true;
-        } else if (std::abs(tx) < 0.25f) {
+        if (smooth_turn) {
+            if (std::abs(tx) > 0.18f) {
+                out.turn_yaw = -tx * smooth_dps;
+                turn_mag = std::abs(tx);
+            }
             snap_turn_latched_ = false;
+        } else {
+            if (!snap_turn_latched_ && std::abs(tx) > 0.65f) {
+                out.snap_yaw_deg = (tx > 0.0f) ? -snap_deg : snap_deg;
+                snap_turn_latched_ = true;
+                turn_mag = 0.6f;
+            } else if (std::abs(tx) < 0.25f) {
+                snap_turn_latched_ = false;
+            }
         }
     }
+
+    // Smoothly ramp peripheral comfort vignette during VR locomotion / turning
+    float move_mag = std::min(1.0f, std::hypot(out.move_forward, out.move_right));
+    float target_vig = use_vignette ? std::min(1.0f, std::max(move_mag * 0.75f, turn_mag * 0.85f)) : 0.0f;
+    motion_vignette_alpha_ = motion_vignette_alpha_ * 0.84f + target_vig * 0.16f;
+    if (motion_vignette_alpha_ < 0.01f) motion_vignette_alpha_ = 0.0f;
 
     XrActionStateFloat sprint_st{XR_TYPE_ACTION_STATE_FLOAT};
     gi.action = sprint_action_;
     if (XR_SUCCEEDED(xrGetActionStateFloat(session_, &gi, &sprint_st)) && sprint_st.isActive) {
         out.sprint = sprint_st.currentState > 0.5f;
     }
+    if (settings) out.authentic_momentum = settings->authentic_momentum;
 
     XrActionStateFloat fire_st{XR_TYPE_ACTION_STATE_FLOAT};
-    gi.action = fire_action_;
+    gi.action = left_handed ? left_fire_action_ : fire_action_;
     bool fire_now = false;
     if (XR_SUCCEEDED(xrGetActionStateFloat(session_, &gi, &fire_st)) && fire_st.isActive) {
         fire_now = fire_st.currentState > 0.55f;
@@ -729,10 +795,14 @@ void XrContext::poll_input(PlayerInput& out, const WorldSim* sim) {
     out.toggle_pause = (pause_now && !prev_pause_);
     prev_pause_ = pause_now;
 
-    // Feed 6DoF right-hand aim ray (or eye-gaze fallback on Steam Frame if controller aim unavailable) into FireShot!
-    if (last_hands_.right_valid) {
-        glm::vec3 fwd_vk = last_hands_.right_rot * glm::vec3(0.0f, 0.0f, -1.0f);
-        glm::vec3 muzzle_vk = last_hands_.right_pos_m + fwd_vk * 0.14f;
+    // Feed 6DoF dominant-hand aim ray (or eye-gaze fallback on Steam Frame if controller aim unavailable) into FireShot!
+    const bool dom_valid = left_handed ? last_hands_.left_valid : last_hands_.right_valid;
+    const glm::vec3 dom_pos = left_handed ? last_hands_.left_pos_m : last_hands_.right_pos_m;
+    const glm::quat dom_rot = left_handed ? last_hands_.left_rot : last_hands_.right_rot;
+
+    if (dom_valid) {
+        glm::vec3 fwd_vk = dom_rot * glm::vec3(0.0f, 0.0f, -1.0f);
+        glm::vec3 muzzle_vk = dom_pos + fwd_vk * 0.14f;
         glm::vec3 orig_w = VkWorldRenderer::vk_to_world(muzzle_vk);
         glm::vec3 dir_w = VkWorldRenderer::vk_dir_to_world(fwd_vk);
         out.use_aim_ray = true;
@@ -793,7 +863,9 @@ bool XrContext::render_world_frame(VkContext& vk_ctx,
                                    const RadarMaps* radar,
                                    const WorldSim* sim,
                                    float alpha,
-                                   float time_sec) {
+                                   float time_sec,
+                                   const UserSettings* settings,
+                                   const char* missing_disc_path) {
     if (!session_running_) return true;
 
     XrFrameWaitInfo fwi{XR_TYPE_FRAME_WAIT_INFO};
@@ -820,19 +892,27 @@ bool XrContext::render_world_frame(VkContext& vk_ctx,
         if (XR_SUCCEEDED(xrLocateViews(session_, &vli, &vs, view_count, &view_count, views.data()))) {
             proj_views.resize(view_count);
 
-            const bool in_theater = (shell && !is_3d_gameplay_mode(shell->mode()) && frontend && sim && hud && film && doasys);
+            const bool left_handed = (settings && settings->left_handed);
+            const float seated_off_m = settings ? settings->seated_height_offset_m : 0.0f;
+            const bool missing_disc = (missing_disc_path && frontend && !world);
+            const bool in_theater = (missing_disc ||
+                                     (shell && !is_3d_gameplay_mode(shell->mode()) && frontend && sim && hud && film && doasys));
             const bool have_world = (!in_theater && renderer && world && floor && sim);
             glm::vec3 rig_pos(0.0f);
             glm::quat rig_rot(1.0f, 0.0f, 0.0f, 0.0f);
-            if (in_theater) {
+            if (missing_disc) {
+                frontend->update_missing_disc(vk_ctx, missing_disc_path);
+            } else if (in_theater) {
                 frontend->update_and_upload(vk_ctx, *shell, sim->save(), hud->fonts(), *film, *doasys);
             } else if (have_world) {
                 rig_pos = VkWorldRenderer::world_to_vk(sim->interp_x(alpha), sim->interp_y(alpha),
                                                        sim->interp_eye_z(alpha));
+                rig_pos.y += seated_off_m;
                 float yaw_rad = glm::radians(sim->yaw_deg() - 90.0f);
                 rig_rot = glm::angleAxis(yaw_rad, glm::vec3(0.0f, 1.0f, 0.0f));
 
                 locate_hand_poses(fs.predictedDisplayTime, rig_pos, rig_rot, last_hands_);
+                last_hands_.left_handed = left_handed;
 
                 glm::quat hmd_q(views[0].pose.orientation.w, views[0].pose.orientation.x,
                                 views[0].pose.orientation.y, views[0].pose.orientation.z);
@@ -849,7 +929,7 @@ bool XrContext::render_world_frame(VkContext& vk_ctx,
 
             float pulse = 0.5f + 0.5f * std::sin(time_sec * 2.0f);
             const float clear_world[4] = {0.02f, 0.03f, 0.07f, 1.0f};
-            const float clear_missing[4] = {0.28f + 0.12f * pulse, 0.12f + 0.05f * pulse, 0.03f, 1.0f};
+            const float clear_missing[4] = {0.04f + 0.02f * pulse, 0.07f + 0.03f * pulse, 0.14f, 1.0f};
 
             for (uint32_t i = 0; i < view_count; ++i) {
                 auto& sc = swapchains_[i];
@@ -888,12 +968,14 @@ bool XrContext::render_world_frame(VkContext& vk_ctx,
                                          [&](VkCommandBuffer cb, VkExtent2D ext) {
                                              renderer->record_draw(cb, ext, vp, eye_world_p, *sim);
                                              if (hud) {
-                                                 if (last_hands_.left_valid) {
-                                                     hud->record_draw_vr_wrist(cb, ext, vp,
-                                                                               last_hands_.left_pos_m,
-                                                                               last_hands_.left_rot);
+                                                 const bool wrist_valid = left_handed ? last_hands_.right_valid : last_hands_.left_valid;
+                                                 const glm::vec3 wrist_pos = left_handed ? last_hands_.right_pos_m : last_hands_.left_pos_m;
+                                                 const glm::quat wrist_rot = left_handed ? last_hands_.right_rot : last_hands_.left_rot;
+                                                 if (wrist_valid) {
+                                                     hud->record_draw_vr_wrist(cb, ext, vp, wrist_pos, wrist_rot, left_handed);
                                                  }
                                                  hud->record_draw_vr_visor(cb, ext, vp, eye_world_p, world_q, *sim);
+                                                 hud->record_draw_eye_effects(cb, ext, *sim, motion_vignette_alpha_, time_sec);
                                              }
                                          });
                 } else {
