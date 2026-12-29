@@ -29,6 +29,7 @@ if adb get-state >/dev/null 2>&1; then
         echo "Pushing 3D rigged character models to device..."
         adb shell mkdir -p /sdcard/Android/data/org.immercenary.vr/files/models
         adb push "$ROOT_DIR"/build/models/char_*.im3d /sdcard/Android/data/org.immercenary.vr/files/models/
+        adb shell chmod 755 /storage/emulated/0/Android/data/org.immercenary.vr/files/models
     fi
     if [[ "$PUSH_DISC" -eq 1 ]]; then
         DISC_IMG="$ROOT_DIR/build/disc-eu-img/Immercenary (Europe).bin"
