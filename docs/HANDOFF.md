@@ -167,7 +167,7 @@
 ## 4. Current Status & Optional Next Steps
 
 All 5 planned phases of the native C++20 decompilation & 6DoF VR port are **COMPLETE and verified under ASan/UBSan + Android ARM64**.
-- **Git push note**: Local commits are on branch `vr-decomp`; `origin` currently points to upstream `vs-sr-dev/pc-immercenary` (HTTP 403 for `ramboCoder965`). Point `origin` (or add a fork remote) to push `vr-decomp` to GitHub.
+- **Git remote**: `origin` is `https://github.com/ramboCoder965/ImmercenaryVR.git` (`vr-decomp` pushed & tracking `origin/vr-decomp`); `upstream` is `https://github.com/vs-sr-dev/pc-immercenary`.
 - **On-headset testing (when ready)**: Use `scripts/deploy_quest3.sh` (or `adb install -r build/dist/android-quest3-steamframe/immercenary-vr-arm64.apk`) and push your retail disc image to `/sdcard/Android/data/org.immercenary.vr/files/immercenary.bin`.
 - **Steam Frame native Linux ARM64 & Windows x64 binaries**: Presets and toolchain files are ready in `CMakePresets.json` & `cmake/toolchains/` for any host with `aarch64-linux-gnu-g++` / SteamOS ARM64 sysroot or MSVC / MinGW-w64 installed.
 
