@@ -329,25 +329,26 @@ void VkFrontend::render_title_menu(const GameShell& shell, const FontBank& fonts
         blit_scaled(title_screen_, 0, 0, kW, kH);
     }
 
-    // Translucent right-hand menu panel matching 0x0037c0 coordinates (expanded cleanly for 7 items)
-    fill_rect(150, 42, 164, 158, 6, 14, 26, 210);
-    stroke_rect(150, 42, 164, 158, 65, 210, 245, 240);
+    // Translucent right-hand menu panel (expanded cleanly for 8 items: 5 original + Boss Rush + Settings + 120Hz)
+    fill_rect(144, 30, 170, 180, 6, 14, 26, 214);
+    stroke_rect(144, 30, 170, 180, 65, 210, 245, 240);
 
     const ImmerFont& mf = fonts.menu2.is_loaded() ? fonts.menu2 : fonts.menu;
     const ImmerFont& sm = fonts.mon8.is_loaded() ? fonts.mon8 : fonts.mon6;
     const auto& loc = Localization::instance();
 
-    // 7 items: 5 original + Settings submenu + Optional 120 FPS quick toggle
-    const char* items[7] = {
+    const char* items[8] = {
         loc.resolve("menu.new_jump", "New Jump"),
         loc.resolve("menu.resume", "Resume"),
         loc.resolve("menu.save", "Save..."),
         loc.resolve("menu.load", "Load..."),
         loc.resolve("menu.practice", "Practice"),
+        loc.resolve("menu.boss_rush", "BOSS RUSH / ARENA..."),
         loc.resolve("menu.settings", "SETTINGS / VR..."),
-        shell.high_refresh_120hz() ? "FPS MODE: 120 HZ" : "FPS MODE: 90/STD",
+        shell.high_refresh_120hz() ? loc.resolve("menu.fps_120", "FPS MODE: 120 HZ")
+                                   : loc.resolve("menu.fps_std", "FPS MODE: 90/STD"),
     };
-    bool enabled[7] = {
+    bool enabled[8] = {
         true,
         shell.in_active_game(),
         shell.in_active_game(),
@@ -355,27 +356,29 @@ void VkFrontend::render_title_menu(const GameShell& shell, const FontBank& fonts
         shell.practice_unlocked(),
         true,
         true,
+        true,
     };
 
-    for (int i = 0; i < 7; ++i) {
-        int y = 50 + i * 20;
+    for (int i = 0; i < 8; ++i) {
+        int y = 38 + i * 21;
         bool sel = (shell.menu_cursor() == i);
         if (sel) {
-            fill_rect(156, y - 2, 152, 17, 24, 92, 130, 225);
-            stroke_rect(156, y - 2, 152, 17, 105, 245, 255, 255);
+            fill_rect(150, y - 2, 158, 17, 24, 92, 130, 225);
+            stroke_rect(150, y - 2, 158, 17, 105, 245, 255, 255);
         }
         uint8_t r = sel ? 255 : (enabled[i] ? 150 : 80);
         uint8_t g = sel ? 250 : (enabled[i] ? 225 : 100);
         uint8_t b = sel ? 190 : (enabled[i] ? 245 : 115);
-        int x = enabled[i] ? 164 : 176;
-        if (i >= 5) {
-            sm.draw_text(canvas_.data(), kW, kH, 162, y + 2, items[i], r, g, b);
+        int x = enabled[i] ? 156 : 168;
+        if (i >= 5 || loc.is_japanese()) {
+            sm.draw_text(canvas_.data(), kW, kH, 155, y + 2, items[i], r, g, b);
         } else {
             mf.draw_text(canvas_.data(), kW, kH, x, y, items[i], r, g, b);
         }
     }
 
-    sm.draw_text(canvas_.data(), kW, kH, 10, 226, "UP/DOWN SELECT   ENTER/A CONFIRM   F WATCH INTRO", 160, 215, 235);
+    sm.draw_text(canvas_.data(), kW, kH, 10, 226,
+                 loc.resolve("menu.hint", "UP/DOWN SELECT   ENTER/A CONFIRM   F WATCH INTRO"), 160, 215, 235);
 }
 
 void VkFrontend::render_save_load(const GameShell& shell, const FontBank& fonts) {
@@ -386,9 +389,15 @@ void VkFrontend::render_save_load(const GameShell& shell, const FontBank& fonts)
 
     const ImmerFont& mf = fonts.menu2.is_loaded() ? fonts.menu2 : fonts.menu;
     const ImmerFont& sm = fonts.mon8.is_loaded() ? fonts.mon8 : fonts.mon6;
-    mf.draw_text(canvas_.data(), kW, kH, 68, 32,
-                 shell.save_browser_is_saving() ? "SAVE MISSION SLOT" : "LOAD MISSION SLOT",
-                 100, 245, 255);
+    const auto& loc = Localization::instance();
+    const char* title = shell.save_browser_is_saving()
+                            ? loc.resolve("saveload.save_title", "SAVE MISSION SLOT")
+                            : loc.resolve("saveload.load_title", "LOAD MISSION SLOT");
+    if (loc.is_japanese()) {
+        sm.draw_text(canvas_.data(), kW, kH, 68, 34, title, 100, 245, 255);
+    } else {
+        mf.draw_text(canvas_.data(), kW, kH, 68, 32, title, 100, 245, 255);
+    }
 
     const auto& slots = shell.save_slots();
     for (int i = 0; i < GameShell::kSaveSlotCount; ++i) {
@@ -403,7 +412,8 @@ void VkFrontend::render_save_load(const GameShell& shell, const FontBank& fonts)
         sm.draw_text(canvas_.data(), kW, kH, 62, y + 2, line,
                      sel ? 255 : 185, sel ? 255 : 220, sel ? 180 : 240);
     }
-    sm.draw_text(canvas_.data(), kW, kH, 62, 202, "ENTER CONFIRM   ESC BACK", 150, 205, 225);
+    sm.draw_text(canvas_.data(), kW, kH, 62, 202,
+                 loc.resolve("saveload.hint", "ENTER CONFIRM   ESC BACK"), 150, 205, 225);
 }
 
 void VkFrontend::draw_builtin_text(int x, int y, const char* text,
@@ -473,26 +483,98 @@ void VkFrontend::draw_builtin_text(int x, int y, const char* text,
 void VkFrontend::render_settings(const GameShell& shell, const FontBank& fonts) {
     clear(6, 12, 22, 255);
     if (!title_screen_.rgba.empty()) blit_scaled(title_screen_, 0, 0, kW, kH);
-    fill_rect(28, 14, 264, 212, 6, 14, 28, 232);
-    stroke_rect(28, 14, 264, 212, 75, 220, 250, 255);
+    fill_rect(18, 12, 284, 216, 6, 14, 28, 236);
+    stroke_rect(18, 12, 284, 216, 75, 220, 250, 255);
 
     const ImmerFont& mf = fonts.menu2.is_loaded() ? fonts.menu2 : fonts.menu;
     const ImmerFont& sm = fonts.mon8.is_loaded() ? fonts.mon8 : fonts.mon6;
-    mf.draw_text(canvas_.data(), kW, kH, 68, 20, "VR & SYSTEM SETTINGS", 100, 245, 255);
+    const auto& loc = Localization::instance();
+    const char* title = loc.resolve("settings.title", "VR & VISUAL SETTINGS");
+    if (loc.is_japanese()) {
+        sm.draw_text(canvas_.data(), kW, kH, 54, 20, title, 100, 245, 255);
+    } else {
+        mf.draw_text(canvas_.data(), kW, kH, 48, 18, title, 100, 245, 255);
+    }
 
     const auto& st = shell.settings();
-    for (int i = 0; i < UserSettings::kRowCount; ++i) {
-        int y = 40 + i * 17;
-        bool sel = (shell.menu_cursor() == i);
+    constexpr int kVisible = 10;
+    int cur = std::clamp(shell.menu_cursor(), 0, UserSettings::kRowCount - 1);
+    int start = std::clamp(cur - kVisible / 2, 0, std::max(0, UserSettings::kRowCount - kVisible));
+    for (int i = 0; i < kVisible && start + i < UserSettings::kRowCount; ++i) {
+        int idx = start + i;
+        int y = 38 + i * 17;
+        bool sel = (cur == idx);
         if (sel) {
-            fill_rect(36, y - 2, 248, 15, 24, 95, 135, 225);
-            stroke_rect(36, y - 2, 248, 15, 100, 245, 255, 255);
+            fill_rect(26, y - 2, 268, 15, 24, 95, 135, 225);
+            stroke_rect(26, y - 2, 268, 15, 100, 245, 255, 255);
         }
-        std::string label = st.format_row(i);
-        sm.draw_text(canvas_.data(), kW, kH, 44, y + 1, label.c_str(),
+        std::string label = st.format_row(idx);
+        sm.draw_text(canvas_.data(), kW, kH, 32, y + 1, label.c_str(),
                      sel ? 255 : 185, sel ? 255 : 220, sel ? 180 : 240);
     }
-    sm.draw_text(canvas_.data(), kW, kH, 44, 212, "ENTER/A TOGGLE   ESC/B SAVE & BACK", 150, 205, 225);
+    // Compact scroll indicator on right border
+    if (UserSettings::kRowCount > kVisible) {
+        int bar_h = 166;
+        int thumb_h = std::max(18, (bar_h * kVisible) / UserSettings::kRowCount);
+        int thumb_y = 38 + ((bar_h - thumb_h) * start) / std::max(1, UserSettings::kRowCount - kVisible);
+        fill_rect(296, 38, 3, bar_h, 20, 48, 72, 220);
+        fill_rect(296, thumb_y, 3, thumb_h, 95, 235, 255, 245);
+    }
+    sm.draw_text(canvas_.data(), kW, kH, 28, 214,
+                 loc.resolve("settings.hint", "ENTER/A TOGGLE   ESC/B SAVE & BACK"), 150, 205, 225);
+}
+
+void VkFrontend::render_boss_rush(const GameShell& shell, const FontBank& fonts) {
+    clear(6, 10, 20, 255);
+    if (!title_screen_.rgba.empty()) blit_scaled(title_screen_, 0, 0, kW, kH);
+    fill_rect(18, 12, 284, 216, 10, 12, 26, 238);
+    stroke_rect(18, 12, 284, 216, 245, 115, 80, 255);
+
+    const ImmerFont& sm = fonts.mon8.is_loaded() ? fonts.mon8 : fonts.mon6;
+    const auto& loc = Localization::instance();
+    sm.draw_text(canvas_.data(), kW, kH, 32, 20,
+                 loc.resolve("bossrush.title", "BOSS RUSH / ARENA SELECT"), 255, 195, 110);
+
+    static constexpr struct {
+        int cid;
+        const char* en_name;
+        const char* en_arena;
+        const char* ja_arena;
+    } kBosses[12] = {
+        {6,  "MEDUSA",         "PYRAMID",     "ピラミッド"},
+        {7,  "TESLA",          "POWER PLANT", "発電所"},
+        {8,  "BALKAN",         "COURT",       "闘技場"},
+        {9,  "SILVA",          "CITY AMBUSH", "市街戦"},
+        {10, "FLY",            "AERIAL",      "空中戦"},
+        {11, "RIBERTO",        "COURTYARD",   "中庭"},
+        {12, "CHAMELEON",      "MANSION",     "洋館"},
+        {13, "CHANCE",         "CATHEDRAL",   "大聖堂"},
+        {14, "LOKI",           "STADIUM",     "スタジアム"},
+        {16, "PERFECT MALE",   "FINAL P1E",   "最終決戦"},
+        {17, "PERFECT FEMALE", "FINAL P1E",   "最終決戦"},
+        {18, "PERFECT ROBOT",  "FINAL P1E",   "最終決戦"},
+    };
+
+    constexpr int kVisible = 10;
+    int cur = std::clamp(shell.menu_cursor(), 0, 11);
+    int start = std::clamp(cur - kVisible / 2, 0, 12 - kVisible);
+    for (int i = 0; i < kVisible && start + i < 12; ++i) {
+        int idx = start + i;
+        int y = 38 + i * 17;
+        bool sel = (cur == idx);
+        if (sel) {
+            fill_rect(26, y - 2, 268, 15, 95, 32, 32, 230);
+            stroke_rect(26, y - 2, 268, 15, 255, 145, 95, 255);
+        }
+        char line[96];
+        const char* bname = loc.character_name(kBosses[idx].cid, kBosses[idx].en_name);
+        const char* arena = loc.is_japanese() ? kBosses[idx].ja_arena : kBosses[idx].en_arena;
+        std::snprintf(line, sizeof(line), "%2d. %s [%s]", idx + 1, bname, arena);
+        sm.draw_text(canvas_.data(), kW, kH, 32, y + 1, line,
+                     sel ? 255 : 215, sel ? 245 : 205, sel ? 185 : 215);
+    }
+    sm.draw_text(canvas_.data(), kW, kH, 24, 214,
+                 loc.resolve("bossrush.hint", "UP/DOWN CHOOSE   ENTER/A FIGHT   ESC/B BACK"), 225, 185, 165);
 }
 
 void VkFrontend::render_film(const CinepakPlayer& film, const FontBank& fonts) {
@@ -502,7 +584,8 @@ void VkFrontend::render_film(const CinepakPlayer& film, const FontBank& fonts) {
         blit_scaled(tmp, 0, 0, kW, kH);
     }
     const ImmerFont& sm = fonts.mon6.is_loaded() ? fonts.mon6 : fonts.mon8;
-    sm.draw_text(canvas_.data(), kW, kH, 8, 228, "SPACE / ESC SKIP", 180, 220, 235, 170);
+    sm.draw_text(canvas_.data(), kW, kH, 8, 228,
+                 Localization::instance().resolve("film.skip", "SPACE / ESC SKIP"), 180, 220, 235, 170);
 }
 
 void VkFrontend::render_stats(const GameShell& shell, const SaveState& save, const FontBank& fonts) {
@@ -529,9 +612,10 @@ void VkFrontend::render_stats(const GameShell& shell, const SaveState& save, con
             std::snprintf(row, sizeof(row), "%-8s  %3d  (%+3d)", name, val, delta);
             sm.draw_text(canvas_.data(), kW, kH, 24, y, row, 225, 248, 255);
         };
-        draw_vital(42, "DEFENSE", save.dmax, save.jump_base_d);
-        draw_vital(58, "OFFENSE", save.omax, save.jump_base_o);
-        draw_vital(74, "AGILITY", save.amax, save.jump_base_a);
+        const auto& loc = Localization::instance();
+        draw_vital(42, loc.resolve("stats.defense", "DEFENSE"), save.dmax, save.jump_base_d);
+        draw_vital(58, loc.resolve("stats.offense", "OFFENSE"), save.omax, save.jump_base_o);
+        draw_vital(74, loc.resolve("stats.agility", "AGILITY"), save.amax, save.jump_base_a);
 
         // 14 weapon icons (7 x 2), B&W when ammo == 0, LostWeapon X overlay on stats_jump.lost_or_jumps
         for (int i = 0; i < 14; ++i) {
@@ -548,10 +632,13 @@ void VkFrontend::render_stats(const GameShell& shell, const SaveState& save, con
                 blit_scaled(lost_weapon_, ix, iy, 32, 32);
             }
         }
-        sm.draw_text(canvas_.data(), kW, kH, 20, 214, "PAGE 1/2   TAB/SPACE NEXT PAGE   ENTER CONTINUE", 150, 215, 235);
+        sm.draw_text(canvas_.data(), kW, kH, 20, 214,
+                     loc.resolve("stats.page1_hint", "PAGE 1/2   TAB/SPACE NEXT PAGE   ENTER CONTINUE"), 150, 215, 235);
     } else {
+        const auto& loc = Localization::instance();
         if (!stats_page2_.rgba.empty()) blit_scaled(stats_page2_, 12, 12, 296, 190);
-        sm.draw_text(canvas_.data(), kW, kH, 20, 18, "COMBAT STATS          LAST JUMP    TOTAL", 110, 245, 255);
+        sm.draw_text(canvas_.data(), kW, kH, 20, 18,
+                     loc.resolve("stats.combat_hdr", "COMBAT STATS          LAST JUMP    TOTAL"), 110, 245, 255);
 
         int eff_j = GameShell::compute_effectiveness(save.stats_jump);
         int eff_t = GameShell::compute_effectiveness(save.stats_total);
@@ -559,18 +646,19 @@ void VkFrontend::render_stats(const GameShell& shell, const SaveState& save, con
         int tot_ct = save.stats_total.lower_crashes + save.stats_total.higher_crashes;
 
         auto row2 = [&](int y, const char* label, int v1, int v2) {
-            char b[64];
-            std::snprintf(b, sizeof(b), "%-18s %6d    %6d", label, v1, v2);
-            sm.draw_text(canvas_.data(), kW, kH, 20, y, b, 225, 248, 255);
+            sm.draw_text(canvas_.data(), kW, kH, 20, y, label, 225, 248, 255);
+            char b[40];
+            std::snprintf(b, sizeof(b), "%6d    %6d", v1, v2);
+            sm.draw_text(canvas_.data(), kW, kH, 165, y, b, 225, 248, 255);
         };
-        row2(38,  "EFFECTIVENESS %", eff_j, eff_t);
-        row2(54,  "OFFENSE USED",    save.stats_jump.offense_spent >> 16, save.stats_total.offense_spent >> 16);
-        row2(70,  "DAMAGE GIVEN",    save.stats_jump.damage_dealt >> 16,  save.stats_total.damage_dealt >> 16);
-        row2(86,  "DAMAGE TAKEN",    save.stats_jump.damage_taken >> 16,  save.stats_total.damage_taken >> 16);
-        row2(102, "LOWER CRASHES",   save.stats_jump.lower_crashes,       save.stats_total.lower_crashes);
-        row2(118, "HIGHER CRASHES",  save.stats_jump.higher_crashes,      save.stats_total.higher_crashes);
-        row2(134, "TOTAL CRASHES",   tot_cj,                              tot_ct);
-        row2(150, "HUFFMANS",        save.stats_jump.huffmans,            save.stats_total.huffmans);
+        row2(38,  loc.resolve("stats.eff",        "EFFECTIVENESS %"), eff_j, eff_t);
+        row2(54,  loc.resolve("stats.off_used",   "OFFENSE USED"),    save.stats_jump.offense_spent >> 16, save.stats_total.offense_spent >> 16);
+        row2(70,  loc.resolve("stats.dmg_given",  "DAMAGE GIVEN"),    save.stats_jump.damage_dealt >> 16,  save.stats_total.damage_dealt >> 16);
+        row2(86,  loc.resolve("stats.dmg_taken",  "DAMAGE TAKEN"),    save.stats_jump.damage_taken >> 16,  save.stats_total.damage_taken >> 16);
+        row2(102, loc.resolve("stats.low_crash",  "LOWER CRASHES"),   save.stats_jump.lower_crashes,       save.stats_total.lower_crashes);
+        row2(118, loc.resolve("stats.high_crash", "HIGHER CRASHES"),  save.stats_jump.higher_crashes,      save.stats_total.higher_crashes);
+        row2(134, loc.resolve("stats.tot_crash",  "TOTAL CRASHES"),   tot_cj,                              tot_ct);
+        row2(150, loc.resolve("stats.huffmans",   "HUFFMANS"),        save.stats_jump.huffmans,            save.stats_total.huffmans);
 
         int sec_j = save.stats_jump.ticks / 60;
         int sec_t = save.stats_total.ticks / 60;
@@ -579,7 +667,8 @@ void VkFrontend::render_stats(const GameShell& shell, const SaveState& save, con
                       sec_j / 60, sec_j % 60, sec_t / 3600, (sec_t / 60) % 60, sec_t % 60);
         sm.draw_text(canvas_.data(), kW, kH, 20, 170, tbuf, 120, 250, 210);
         (void)lg;
-        sm.draw_text(canvas_.data(), kW, kH, 20, 214, "PAGE 2/2   TAB/SPACE PREV PAGE   ENTER CONTINUE", 150, 215, 235);
+        sm.draw_text(canvas_.data(), kW, kH, 20, 214,
+                     loc.resolve("stats.page2_hint", "PAGE 2/2   TAB/SPACE PREV PAGE   ENTER CONTINUE"), 150, 215, 235);
     }
 }
 
@@ -604,9 +693,16 @@ void VkFrontend::render_doasys(const DoasysEngine& doasys, const SaveState& save
     if (const RgbaImage* face = doasys.current_face_frame()) {
         blit_scaled(*face, 14, 34, 106, 94);
     }
-    const char* who = doasys.in_conversation() ? DoasysEngine::character_name(doasys.active_char_id())
-                                               : "DOASYS LINK";
-    md.draw_text(canvas_.data(), kW, kH, 14, 134, who, 120, 245, 255);
+    const auto& loc = Localization::instance();
+    const char* who = doasys.in_conversation()
+                          ? loc.character_name(doasys.active_char_id(),
+                                               DoasysEngine::character_name(doasys.active_char_id()))
+                          : loc.resolve("doa.link", "DOASYS LINK");
+    if (loc.is_japanese()) {
+        sm.draw_text(canvas_.data(), kW, kH, 14, 134, who, 120, 245, 255);
+    } else {
+        md.draw_text(canvas_.data(), kW, kH, 14, 134, who, 120, 245, 255);
+    }
 
     // Right panel: DOA Question Menu or Speaker Selection
     fill_rect(130, 30, 180, 138, 8, 16, 30, 235);
@@ -632,15 +728,20 @@ void VkFrontend::render_doasys(const DoasysEngine& doasys, const SaveState& save
                          sel ? 255 : 185, sel ? 255 : 220, sel ? 180 : 240);
         }
     } else {
-        sm.draw_text(canvas_.data(), kW, kH, 138, 40, "SELECT RITHM TO PLUG INTO:", 120, 245, 255);
-        char b0[48], b1[48], b2[48];
-        std::snprintf(b0, sizeof(b0), "1. %s (VIDEO)", DoasysEngine::character_name(doasys.video_char()));
-        std::snprintf(b1, sizeof(b1), "2. %s (CROWD A)", DoasysEngine::character_name(doasys.crowd_a()));
-        std::snprintf(b2, sizeof(b2), "3. %s (CROWD B)", DoasysEngine::character_name(doasys.crowd_b()));
+        sm.draw_text(canvas_.data(), kW, kH, 138, 40,
+                     loc.resolve("doa.select_rithm", "SELECT RITHM TO PLUG INTO:"), 120, 245, 255);
+        char b0[64], b1[64], b2[64];
+        std::snprintf(b0, sizeof(b0), "1. %s (VIDEO)",
+                      loc.character_name(doasys.video_char(), DoasysEngine::character_name(doasys.video_char())));
+        std::snprintf(b1, sizeof(b1), "2. %s (CROWD A)",
+                      loc.character_name(doasys.crowd_a(), DoasysEngine::character_name(doasys.crowd_a())));
+        std::snprintf(b2, sizeof(b2), "3. %s (CROWD B)",
+                      loc.character_name(doasys.crowd_b(), DoasysEngine::character_name(doasys.crowd_b())));
         sm.draw_text(canvas_.data(), kW, kH, 142, 64, b0, 255, 240, 170);
         sm.draw_text(canvas_.data(), kW, kH, 142, 84, b1, 210, 240, 255);
         sm.draw_text(canvas_.data(), kW, kH, 142, 104, b2, 210, 240, 255);
-        sm.draw_text(canvas_.data(), kW, kH, 142, 136, "ESC: EXIT SPIRE TO CITY", 140, 210, 225);
+        sm.draw_text(canvas_.data(), kW, kH, 142, 136,
+                     loc.resolve("doa.exit_spire", "ESC: EXIT SPIRE TO CITY"), 140, 210, 225);
     }
 
     // Bottom subtitle box
@@ -656,7 +757,8 @@ void VkFrontend::render_doasys(const DoasysEngine& doasys, const SaveState& save
             sm.draw_text(canvas_.data(), kW, kH, 16, 198, l2.c_str(), 235, 250, 255);
         }
     } else {
-        sm.draw_text(canvas_.data(), kW, kH, 16, 188, "DOASYS HEALING FIELD ACTIVE (+0.25 DOA/TICK)", 110, 245, 200);
+        sm.draw_text(canvas_.data(), kW, kH, 16, 188,
+                     loc.resolve("doa.healing", "DOASYS HEALING FIELD ACTIVE (+0.25 DOA/TICK)"), 110, 245, 200);
     }
 }
 
@@ -732,6 +834,7 @@ void VkFrontend::update_and_upload(VkContext& vk,
         case ShellMode::TitleMenu:    render_title_menu(shell, fonts); break;
         case ShellMode::SaveLoadMenu: render_save_load(shell, fonts); break;
         case ShellMode::SettingsMenu: render_settings(shell, fonts); break;
+        case ShellMode::BossRushMenu: render_boss_rush(shell, fonts); break;
         case ShellMode::FilmTheater:  render_film(film, fonts); break;
         case ShellMode::StatsScreen:  render_stats(shell, save, fonts); break;
         case ShellMode::DoasysSpire:  render_doasys(doasys, save, fonts); break;

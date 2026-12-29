@@ -163,6 +163,8 @@ void android_main(struct android_app* app) {
                 world_app.sync_gpu_world(vk);
             }
 
+            im::WorldRenderOptions vr_ropts = gpu_ok ? world_app.build_render_options() : im::WorldRenderOptions{};
+            im::HudExtraState vr_hextra = gpu_ok ? world_app.build_hud_extra() : im::HudExtraState{};
             if (!xr.render_world_frame(vk,
                                        gpu_ok ? &world_app.renderer() : nullptr,
                                        gpu_ok ? &world_app.hud() : nullptr,
@@ -175,7 +177,9 @@ void android_main(struct android_app* app) {
                                        gpu_ok ? &world_app.radar() : nullptr,
                                        gpu_ok ? &world_app.sim() : nullptr,
                                        alpha, elapsed, cfg,
-                                       gpu_ok ? nullptr : expected_disc_path.c_str())) {
+                                       gpu_ok ? nullptr : expected_disc_path.c_str(),
+                                       gpu_ok ? &vr_ropts : nullptr,
+                                       gpu_ok ? &vr_hextra : nullptr)) {
                 break;
             }
         }

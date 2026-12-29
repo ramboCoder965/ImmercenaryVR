@@ -27,8 +27,7 @@ bool OverworldApp::load_assets(const OperaVfs& vfs, bool start_in_overworld) {
     sim_.init(world_, movers_b3d_, floor_, radar_, 1);
     shell_.refresh_save_slots();
     shell_.load_settings();
-    Localization::instance().set_language(shell_.settings().english_language ? Language::English
-                                                                             : Language::Original);
+    Localization::instance().set_language(static_cast<Language>(shell_.settings().language_mode));
     audio_.set_master_volume(shell_.settings().master_volume);
     shell_.set_mode(start_in_overworld ? ShellMode::Overworld : ShellMode::TitleMenu);
     shell_.set_in_active_game(start_in_overworld);
@@ -113,20 +112,53 @@ bool OverworldApp::enter_boss_encounter(int cid) {
         return false;
     }
     shell_.set_mode(ShellMode::BossEncounter);
+    boss_intro_cid_ = cid;
+    boss_intro_timer_ = 3.6f;
     if (encounters_.uses_instanced_arena()) {
         geometry_dirty_ = true;
     }
     return true;
 }
 
-bool OverworldApp::enter_final_encounter(bool use_random_start_pos) {
+bool OverworldApp::enter_final_encounter(bool use_random_start_pos, int forced_form_cid) {
     if (!vfs_) return false;
-    if (!final_encounter_.start(*vfs_, sim_, radar_, use_random_start_pos)) {
+    if (!final_encounter_.start(*vfs_, sim_, radar_, use_random_start_pos, forced_form_cid)) {
         return false;
     }
     shell_.set_mode(ShellMode::FinalEncounter);
+    boss_intro_cid_ = final_encounter_.form_cid();
+    boss_intro_timer_ = 3.6f;
     geometry_dirty_ = true;
     return true;
+}
+
+bool OverworldApp::start_boss_rush_entry(int index_0_to_11) {
+    if (!vfs_ || index_0_to_11 < 0 || index_0_to_11 >= 12) return false;
+    // Equip a balanced, fun arena combat loadout so players can jump right into any boss fight
+    sim_.init(world_, movers_b3d_, floor_, radar_, static_cast<uint32_t>(sim_.tick_count() + 101), 0);
+    auto& sv = sim_.save();
+    sv.d = sv.dmax = 88 << 16;
+    sv.o = sv.omax = 88 << 16;
+    sv.a = sv.amax = 80 << 16;
+    sv.set_rank(index_0_to_11 >= 9 ? 2 : 12);
+    for (int w = 1; w <= 12; ++w) {
+        sv.add_ammo(w);
+        sv.add_ammo(w);
+        sv.mark_discovered_weapon(w);
+    }
+    sv.set_slot_weapon(0, WPN_HEX);
+    sv.set_slot_weapon(1, WPN_ICE);
+    sv.set_slot_weapon(2, WPN_DEFAULT13);
+    sim_.set_active_weapon_slot(2);
+    GameShell::begin_jump(sv);
+    shell_.set_in_active_game(true);
+
+    if (index_0_to_11 < 9) {
+        int cid = 6 + index_0_to_11;  // Medusa (6) .. Loki (14)
+        return enter_boss_encounter(cid);
+    }
+    int p1_cid = FinalEncounter::kCidMale + (index_0_to_11 - 9);  // 16, 17, 18
+    return enter_final_encounter(false, p1_cid);
 }
 
 void OverworldApp::play_film(const std::string& vfs_path, int64_t seek_marker, ShellMode return_mode) {
@@ -186,8 +218,8 @@ void OverworldApp::handle_frontend_input(const FrontendInput& fe) {
             play_film(GameShell::film_vfs_path(1), -1, ShellMode::TitleMenu);
             return;
         }
-        if (fe.up) shell_.set_menu_cursor((shell_.menu_cursor() + 6) % 7);
-        if (fe.down) shell_.set_menu_cursor((shell_.menu_cursor() + 1) % 7);
+        if (fe.up) shell_.set_menu_cursor((shell_.menu_cursor() + 7) % 8);
+        if (fe.down) shell_.set_menu_cursor((shell_.menu_cursor() + 1) % 8);
         if (fe.confirm) {
             switch (shell_.menu_cursor()) {
                 case 0:  // New Jump
@@ -220,11 +252,15 @@ void OverworldApp::handle_frontend_input(const FrontendInput& fe) {
                         start_new_jump(2, false);
                     }
                     break;
-                case 5:  // VR & System Settings submenu
+                case 5:  // Boss Rush / Arena Practice selector
+                    shell_.set_menu_cursor(0);
+                    shell_.set_mode(ShellMode::BossRushMenu);
+                    break;
+                case 6:  // VR & Visual Settings submenu
                     shell_.set_menu_cursor(0);
                     shell_.set_mode(ShellMode::SettingsMenu);
                     break;
-                case 6:  // Optional 120 FPS High-Refresh Mode quick toggle
+                case 7:  // Optional 120 FPS High-Refresh Mode quick toggle
                     shell_.toggle_high_refresh_120hz();
                     break;
                 default:
@@ -234,10 +270,24 @@ void OverworldApp::handle_frontend_input(const FrontendInput& fe) {
         return;
     }
 
+    if (m == ShellMode::BossRushMenu) {
+        if (fe.back) {
+            shell_.set_menu_cursor(5);
+            shell_.set_mode(ShellMode::TitleMenu);
+            return;
+        }
+        if (fe.up) shell_.set_menu_cursor((shell_.menu_cursor() + 11) % 12);
+        if (fe.down) shell_.set_menu_cursor((shell_.menu_cursor() + 1) % 12);
+        if (fe.confirm) {
+            start_boss_rush_entry(shell_.menu_cursor());
+        }
+        return;
+    }
+
     if (m == ShellMode::SettingsMenu) {
         if (fe.back) {
             shell_.save_settings();
-            shell_.set_menu_cursor(5);
+            shell_.set_menu_cursor(6);
             shell_.set_mode(ShellMode::TitleMenu);
             return;
         }
@@ -249,8 +299,7 @@ void OverworldApp::handle_frontend_input(const FrontendInput& fe) {
         }
         if (fe.confirm) {
             shell_.settings().cycle_row(shell_.menu_cursor(), 1);
-            Localization::instance().set_language(shell_.settings().english_language ? Language::English
-                                                                                     : Language::Original);
+            Localization::instance().set_language(static_cast<Language>(shell_.settings().language_mode));
             audio_.set_master_volume(shell_.settings().master_volume);
             shell_.save_settings();
         }
@@ -340,12 +389,58 @@ void OverworldApp::handle_frontend_input(const FrontendInput& fe) {
     }
 }
 
+WorldRenderOptions OverworldApp::build_render_options(const glm::vec3& cam_forward_m) const {
+    WorldRenderOptions opts{};
+    const auto& cfg = shell_.settings();
+    opts.visual_style = cfg.visual_style;
+    opts.dynamic_lighting = cfg.dynamic_lighting;
+    opts.wrist_flashlight = cfg.wrist_flashlight;
+    opts.ambient_particles = cfg.ambient_particles;
+    opts.crisp_textures = cfg.crisp_textures;
+    opts.sky_time_mode = cfg.sky_time_mode;
+    opts.damage_popups = cfg.damage_popups;
+    opts.muzzle_flash_01 = muzzle_flash_01_;
+    opts.recoil_01 = recoil_01_;
+    opts.cam_forward_m = cam_forward_m;
+    if (shell_.mode() == ShellMode::BossEncounter && encounters_.is_active()) {
+        opts.active_boss_cid = encounters_.active_cid();
+    } else if (shell_.mode() == ShellMode::FinalEncounter && final_encounter_.is_active()) {
+        opts.active_boss_cid = final_encounter_.form_cid();
+    } else {
+        opts.active_boss_cid = -1;
+    }
+    return opts;
+}
+
+HudExtraState OverworldApp::build_hud_extra() const {
+    HudExtraState ex{};
+    const auto& cfg = shell_.settings();
+    ex.boss_intro_cid = boss_intro_cid_;
+    ex.boss_intro_timer = boss_intro_timer_;
+    ex.show_perf_hud = cfg.perf_hud;
+    ex.fps = smooth_fps_;
+    ex.frame_ms = smooth_frame_ms_;
+    ex.active_lights = renderer_.last_light_count();
+    ex.visual_style = static_cast<int>(cfg.visual_style);
+    ex.binaural_3d = cfg.binaural_3d_audio;
+    return ex;
+}
+
 void OverworldApp::update_ambient_audio() {
+    const auto& cfg = shell_.settings();
     audio_.set_music_enabled(sim_.save().music_on());
-    audio_.set_master_volume(shell_.settings().master_volume);
+    audio_.set_master_volume(cfg.master_volume);
+    audio_.set_binaural_3d_enabled(cfg.binaural_3d_audio);
     ShellMode m = shell_.mode();
+    audio_.set_reverb_environment(m == ShellMode::BossEncounter || m == ShellMode::FinalEncounter);
+    const bool proc_audio = cfg.procedural_world_audio;
+    if (proc_audio && is_3d_gameplay_mode(m)) {
+        audio_.set_world_ambience(0.42f, m != ShellMode::Overworld);
+    } else {
+        audio_.set_world_ambience(0.0f, false);
+    }
     if (m == ShellMode::TitleMenu || m == ShellMode::SaveLoadMenu ||
-        m == ShellMode::SettingsMenu || m == ShellMode::StatsScreen) {
+        m == ShellMode::SettingsMenu || m == ShellMode::BossRushMenu || m == ShellMode::StatsScreen) {
         audio_.set_spire_synth(SpireSynthKind::None, 0.0f);
         if (vfs_ && sim_.save().music_on()) {
             audio_.play_music(*vfs_, "Perfect/Music/Menu.music", true);
@@ -376,6 +471,15 @@ void OverworldApp::update_ambient_audio() {
 float OverworldApp::update(float dt_sec, const PlayerInput& input, const FrontendInput& fe_in) {
     if (!assets_loaded_) return 0.0f;
     dt_sec = std::clamp(dt_sec, 0.0f, 0.1f);
+    if (dt_sec > 1e-4f) {
+        float inst_ms = dt_sec * 1000.0f;
+        smooth_frame_ms_ = smooth_frame_ms_ * 0.90f + inst_ms * 0.10f;
+        smooth_fps_ = (smooth_frame_ms_ > 0.1f) ? (1000.0f / smooth_frame_ms_) : 60.0f;
+    }
+    if (boss_intro_timer_ > 0.0f) {
+        boss_intro_timer_ = std::max(0.0f, boss_intro_timer_ - dt_sec);
+    }
+    sim_.set_practice_modifiers(shell_.settings().god_mode, shell_.settings().infinite_ammo);
     audio_.pump_device();
     update_ambient_audio();
 
@@ -398,6 +502,14 @@ float OverworldApp::update(float dt_sec, const PlayerInput& input, const Fronten
             doasys_.tick_spire(sim_.save(), dt_sec, sim_.rng());
         }
         return 0.0f;
+    }
+
+    // Decay visual muzzle flash & VR cyber-arm recoil smoothly
+    muzzle_flash_01_ = std::max(0.0f, muzzle_flash_01_ - dt_sec * 9.5f);
+    recoil_01_ = std::max(0.0f, recoil_01_ - dt_sec * 6.5f);
+    if (input.fire_pressed) {
+        muzzle_flash_01_ = 1.0f;
+        recoil_01_ = 1.0f;
     }
 
     // 3D Gameplay mode (Overworld / BossEncounter / FinalEncounter): step fixed-60 Hz simulation
@@ -496,6 +608,32 @@ float OverworldApp::update(float dt_sec, const PlayerInput& input, const Fronten
             shell_.set_stats_page(0);
             shell_.set_mode(ShellMode::StatsScreen);
             return 0.0f;
+        }
+    }
+
+    // Procedural pavement footsteps & lake wading splashes
+    if (shell_.settings().procedural_world_audio) {
+        float cx = sim_.player_x();
+        float cy = sim_.player_y();
+        if (!step_pos_init_) {
+            prev_step_x_ = cx;
+            prev_step_y_ = cy;
+            step_pos_init_ = true;
+        } else {
+            float d = std::hypot(cx - prev_step_x_, cy - prev_step_y_);
+            prev_step_x_ = cx;
+            prev_step_y_ = cy;
+            if (d < 40.0f) {  // ignore teleports
+                step_dist_accum_ += d;
+                const bool in_lake = (!sim_.in_encounter() && !sim_.is_final_encounter() &&
+                                      floor_.tile_at_world(cx, cy) == 9);
+                const float stride = in_lake ? 12.0f : 15.0f;
+                if (step_dist_accum_ >= stride) {
+                    step_dist_accum_ = std::fmod(step_dist_accum_, stride);
+                    audio_.play_footstep(in_lake, next_left_foot_);
+                    next_left_foot_ = !next_left_foot_;
+                }
+            }
         }
     }
 

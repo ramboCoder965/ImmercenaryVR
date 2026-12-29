@@ -395,7 +395,7 @@ std::vector<DoaMenuEntry> DoasysEngine::build_menu(int char_id, int variant, Ran
             e.subject_idx = s;
             e.line_index = (char_id < 6) ? (static_cast<int>(ans) + base + variant + q)
                                          : (static_cast<int>(ans) + q);
-            e.label = std::string(qstr) + " " + subjects_[static_cast<size_t>(s)];
+            e.label = std::string(qstr) + " " + loc.translate_subject(subjects_[static_cast<size_t>(s)]);
             out.push_back(std::move(e));
         }
     }

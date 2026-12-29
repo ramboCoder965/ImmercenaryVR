@@ -1,4 +1,5 @@
 #include "assets/font_loader.h"
+#include "assets/jp_glyphs.h"
 #include "core/log.h"
 
 #include <algorithm>
@@ -17,6 +18,40 @@ inline uint32_t rd_be32(const uint8_t* p) {
 }
 
 constexpr uint8_t kAlphaRamp[8] = {0, 36, 73, 109, 146, 182, 219, 255};
+
+// Decode one UTF-8 codepoint from `*p` and advance `p` safely.
+uint32_t next_utf8_cp(const unsigned char*& p) {
+    unsigned char b0 = *p++;
+    if (b0 < 0x80u) return b0;
+    if ((b0 & 0xE0u) == 0xC0u && p[0] != 0) {
+        uint32_t cp = ((b0 & 0x1Fu) << 6) | (p[0] & 0x3Fu);
+        ++p;
+        return cp;
+    }
+    if ((b0 & 0xF0u) == 0xE0u && p[0] != 0 && p[1] != 0) {
+        uint32_t cp = ((b0 & 0x0Fu) << 12) | ((p[0] & 0x3Fu) << 6) | (p[1] & 0x3Fu);
+        p += 2;
+        return cp;
+    }
+    if ((b0 & 0xF8u) == 0xF0u && p[0] != 0 && p[1] != 0 && p[2] != 0) {
+        uint32_t cp = ((b0 & 0x07u) << 18) | ((p[0] & 0x3Fu) << 12) |
+                      ((p[1] & 0x3Fu) << 6) | (p[2] & 0x3Fu);
+        p += 3;
+        return cp;
+    }
+    return '?';
+}
+
+const JpGlyphEntry* find_jp_glyph(uint32_t cp) {
+    size_t lo = 0, hi = kJpGlyphCount;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (kJpGlyphs[mid].codepoint < cp) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo < kJpGlyphCount && kJpGlyphs[lo].codepoint == cp) return &kJpGlyphs[lo];
+    return nullptr;
+}
 
 }  // namespace
 
@@ -182,10 +217,16 @@ const DecodedGlyph* ImmerFont::glyph(uint32_t code) const {
 }
 
 int ImmerFont::measure_text(const char* text) const {
-    if (!loaded_ || !text) return 0;
+    if (!text) return 0;
     int total = 0;
-    for (const unsigned char* p = reinterpret_cast<const unsigned char*>(text); *p; ++p) {
-        uint32_t ch = *p;
+    const unsigned char* p = reinterpret_cast<const unsigned char*>(text);
+    while (*p) {
+        uint32_t ch = next_utf8_cp(p);
+        if (ch >= 0x80u) {
+            const JpGlyphEntry* jp = find_jp_glyph(ch);
+            total += jp ? static_cast<int>(jp->advance) : 8;
+            continue;
+        }
         int w = char_width(ch);
         if (w == 0 && ch >= 'a' && ch <= 'z') w = char_width(ch - 32);
         if (fixed_advance_ > 0) total += fixed_advance_;
@@ -220,10 +261,44 @@ bool ImmerFont::verify_all_glyphs(int* out_glyph_count) const {
 
 void ImmerFont::draw_text(uint8_t* rgba, int buf_w, int buf_h, int x, int y,
                           const char* text, uint8_t r, uint8_t g, uint8_t b, uint8_t a) const {
-    if (!loaded_ || !rgba || !text) return;
+    if (!rgba || !text) return;
     int cx = x;
-    for (const unsigned char* p = reinterpret_cast<const unsigned char*>(text); *p; ++p) {
-        uint32_t ch = *p;
+    const int jp_y_off = (height_ > 10) ? (height_ - 10) / 2 : 0;
+    const unsigned char* p = reinterpret_cast<const unsigned char*>(text);
+    while (*p) {
+        uint32_t ch = next_utf8_cp(p);
+        if (ch >= 0x80u) {
+            if (const JpGlyphEntry* jp = find_jp_glyph(ch)) {
+                for (int gy = 0; gy < 10; ++gy) {
+                    int dy = y + jp_y_off + gy;
+                    if (dy < 0 || dy >= buf_h) continue;
+                    for (int gx = 0; gx < 10; ++gx) {
+                        int dx = cx + gx;
+                        if (dx < 0 || dx >= buf_w) continue;
+                        int idx = gy * 10 + gx;
+                        uint8_t byte = jp->data[idx >> 1];
+                        uint8_t cov = (idx & 1) ? (byte & 0x0Fu) : (byte >> 4);
+                        if (cov == 0) continue;
+                        uint32_t sa = (static_cast<uint32_t>(kAlphaRamp[cov & 7]) * a) / 255u;
+                        if (sa == 0) continue;
+                        uint8_t* dst = rgba + static_cast<size_t>((dy * buf_w + dx) * 4);
+                        uint32_t inv = 255u - sa;
+                        dst[0] = static_cast<uint8_t>((r * sa + dst[0] * inv) / 255u);
+                        dst[1] = static_cast<uint8_t>((g * sa + dst[1] * inv) / 255u);
+                        dst[2] = static_cast<uint8_t>((b * sa + dst[2] * inv) / 255u);
+                        dst[3] = static_cast<uint8_t>(std::min<uint32_t>(255u, sa + (dst[3] * inv) / 255u));
+                    }
+                }
+                cx += static_cast<int>(jp->advance);
+            } else {
+                cx += 8;
+            }
+            continue;
+        }
+        if (!loaded_) {
+            cx += 6;
+            continue;
+        }
         const DecodedGlyph* gl = glyph(ch);
         if (!gl && ch >= 'a' && ch <= 'z') gl = glyph(ch - 32);
         if (gl) {

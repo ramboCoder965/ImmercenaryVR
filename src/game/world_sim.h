@@ -27,6 +27,7 @@ struct PlayerInput {
     bool cycle_weapon_next = false;
     bool cycle_weapon_prev = false;
     int select_slot = -1;       // 0, 1, 2 to switch active HUD slot, or -1
+    int equip_weapon_id = -1;   // Direct weapon equip from 3D VR Radial Weapon Wheel, or -1
     bool toggle_map = false;
     bool toggle_pause = false;
 
@@ -43,6 +44,11 @@ struct PlayerInput {
     float aim_dir_wx = 0.0f;
     float aim_dir_wy = 1.0f;
     float aim_dir_wz = 0.0f;
+
+    // Optional 6DoF VR physical roomscale lean / ducking dodge offsets
+    float hmd_lean_wx = 0.0f;
+    float hmd_lean_wy = 0.0f;
+    bool hmd_ducking = false;
 };
 
 struct MoverState {
@@ -172,6 +178,17 @@ public:
     Rand3DO& rng() { return rng_; }
     const MoversB3D* movers_b3d() const { return movers_b3d_; }
 
+    // Practice / Cyber-Cheat modifiers & 6DoF Roomscale Dodge state
+    void set_practice_modifiers(bool god_mode, bool infinite_ammo) {
+        god_mode_ = god_mode;
+        infinite_ammo_ = infinite_ammo;
+    }
+    bool god_mode() const { return god_mode_; }
+    bool infinite_ammo() const { return infinite_ammo_; }
+    float hmd_lean_wx() const { return hmd_lean_wx_; }
+    float hmd_lean_wy() const { return hmd_lean_wy_; }
+    bool is_ducking() const { return hmd_ducking_; }
+
     // Spawn a replacement mover after one crashes (CrashMover 0x00b4d8)
     void spawn_replacement_mover(int cid, const RadarMaps& radar);
 
@@ -220,6 +237,11 @@ private:
     bool return_to_lab_ = false;
     bool in_encounter_ = false;
     bool is_final_encounter_ = false;
+    bool god_mode_ = false;
+    bool infinite_ammo_ = false;
+    float hmd_lean_wx_ = 0.0f;
+    float hmd_lean_wy_ = 0.0f;
+    bool hmd_ducking_ = false;
     int shape_cache_[2] = {0, 1};
 
     Rand3DO rng_{1};

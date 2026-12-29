@@ -81,7 +81,9 @@ public:
                             float alpha,
                             float time_sec,
                             const UserSettings* settings = nullptr,
-                            const char* missing_disc_path = nullptr);
+                            const char* missing_disc_path = nullptr,
+                            const WorldRenderOptions* render_opts = nullptr,
+                            const HudExtraState* hud_extra = nullptr);
 
     bool is_session_running() const { return session_running_; }
     bool is_focused() const { return session_state_ == XR_SESSION_STATE_FOCUSED; }
@@ -165,6 +167,9 @@ private:
 
     XrTime last_display_time_ = 0;
     VrHandVisual last_hands_{};
+    glm::vec3 last_hmd_local_pos_{0.0f, 1.55f, 0.0f};
+    bool weapon_wheel_open_ = false;
+    int weapon_wheel_hover_ = 0;
     float motion_vignette_alpha_ = 0.0f;
 
     std::vector<XrViewConfigurationView> config_views_;

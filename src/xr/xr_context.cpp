@@ -795,6 +795,50 @@ void XrContext::poll_input(PlayerInput& out, const WorldSim* sim, const UserSett
     out.toggle_pause = (pause_now && !prev_pause_);
     prev_pause_ = pause_now;
 
+    // Physical VR Radial Weapon Wheel: hold off-hand trigger to open, push turn stick to pick, release to equip!
+    XrActionStateFloat off_trig{XR_TYPE_ACTION_STATE_FLOAT};
+    gi.action = left_handed ? fire_action_ : left_fire_action_;
+    bool wheel_held = false;
+    if (sim && !sim->is_paused() && XR_SUCCEEDED(xrGetActionStateFloat(session_, &gi, &off_trig)) && off_trig.isActive) {
+        wheel_held = off_trig.currentState > 0.55f;
+    }
+    if (wheel_held) {
+        weapon_wheel_open_ = true;
+        XrActionStateVector2f stick_st{XR_TYPE_ACTION_STATE_VECTOR2F};
+        gi.action = turn_action_;
+        if (XR_SUCCEEDED(xrGetActionStateVector2f(session_, &gi, &stick_st)) && stick_st.isActive) {
+            float sx = stick_st.currentState.x, sy = stick_st.currentState.y;
+            if (sx * sx + sy * sy > 0.16f) {
+                float ang = std::atan2(sy, sx);
+                if (ang < 0.0f) ang += 6.28318530718f;
+                weapon_wheel_hover_ = static_cast<int>(std::round(ang / (6.28318530718f / 8.0f))) & 7;
+            }
+        }
+    } else if (weapon_wheel_open_) {
+        weapon_wheel_open_ = false;
+        if (sim) {
+            static constexpr int kWheelWeapons[8] = {
+                WPN_STANDARD, WPN_BOOMERANG, WPN_HEX, WPN_NUKE,
+                WPN_STUNYA, WPN_PUSHYA, WPN_ICE, WPN_SWITCHYA
+            };
+            int wid = kWheelWeapons[weapon_wheel_hover_ & 7];
+            if (wid == WPN_STANDARD || sim->infinite_ammo() || sim->save().have_ammo(wid) > 0) {
+                out.equip_weapon_id = wid;
+            }
+        }
+    }
+
+    // Physical 6DoF Roomscale Lean & Ducking Dodge offsets
+    if (sim) {
+        float yaw_rad = glm::radians(sim->yaw_deg() - 90.0f);
+        glm::quat rig_rot = glm::angleAxis(yaw_rad, glm::vec3(0.0f, 1.0f, 0.0f));
+        glm::vec3 lean_vk = rig_rot * glm::vec3(last_hmd_local_pos_.x, 0.0f, last_hmd_local_pos_.z);
+        glm::vec3 lean_w = VkWorldRenderer::vk_to_world(lean_vk);
+        out.hmd_lean_wx = lean_w.x;
+        out.hmd_lean_wy = lean_w.y;
+        out.hmd_ducking = (last_hmd_local_pos_.y > 0.25f && last_hmd_local_pos_.y < 1.15f);
+    }
+
     // Feed 6DoF dominant-hand aim ray (or eye-gaze fallback on Steam Frame if controller aim unavailable) into FireShot!
     const bool dom_valid = left_handed ? last_hands_.left_valid : last_hands_.right_valid;
     const glm::vec3 dom_pos = left_handed ? last_hands_.left_pos_m : last_hands_.right_pos_m;
@@ -865,7 +909,9 @@ bool XrContext::render_world_frame(VkContext& vk_ctx,
                                    float alpha,
                                    float time_sec,
                                    const UserSettings* settings,
-                                   const char* missing_disc_path) {
+                                   const char* missing_disc_path,
+                                   const WorldRenderOptions* render_opts,
+                                   const HudExtraState* hud_extra) {
     if (!session_running_) return true;
 
     XrFrameWaitInfo fwi{XR_TYPE_FRAME_WAIT_INFO};
@@ -918,12 +964,41 @@ bool XrContext::render_world_frame(VkContext& vk_ctx,
                                 views[0].pose.orientation.y, views[0].pose.orientation.z);
                 glm::quat world_q = rig_rot * hmd_q;
                 glm::vec3 cam_right = world_q * glm::vec3(1.0f, 0.0f, 0.0f);
+                glm::vec3 cam_fwd = world_q * glm::vec3(0.0f, 0.0f, -1.0f);
+                glm::vec3 cam_up = world_q * glm::vec3(0.0f, 1.0f, 0.0f);
                 glm::vec3 hmd_p(views[0].pose.position.x, views[0].pose.position.y, views[0].pose.position.z);
+                last_hmd_local_pos_ = hmd_p;
                 glm::vec3 eye_world = rig_pos + rig_rot * hmd_p;
 
-                renderer->prepare_frame(*world, *floor, *sim, alpha, eye_world, cam_right, &last_hands_);
+                // Feed live 6DoF HMD head orientation into 3D Binaural AudioEngine!
+                if (sim->audio()) {
+                    glm::vec3 lw = VkWorldRenderer::vk_to_world(eye_world);
+                    glm::vec3 fw = VkWorldRenderer::vk_dir_to_world(cam_fwd);
+                    glm::vec3 rw = VkWorldRenderer::vk_dir_to_world(cam_right);
+                    glm::vec3 uw = VkWorldRenderer::vk_dir_to_world(cam_up);
+                    sim->audio()->set_listener_pose(lw.x, lw.y, lw.z, fw.x, fw.y, fw.z,
+                                                    rw.x, rw.y, rw.z, uw.x, uw.y, uw.z);
+                }
+
+                WorldRenderOptions opts{};
+                if (render_opts) {
+                    opts = *render_opts;
+                } else if (settings) {
+                    opts.visual_style = settings->visual_style;
+                    opts.dynamic_lighting = settings->dynamic_lighting;
+                    opts.wrist_flashlight = settings->wrist_flashlight;
+                    opts.ambient_particles = settings->ambient_particles;
+                    opts.crisp_textures = settings->crisp_textures;
+                    opts.sky_time_mode = settings->sky_time_mode;
+                    opts.damage_popups = settings->damage_popups;
+                }
+                opts.cam_forward_m = cam_fwd;
+                opts.weapon_wheel_open = weapon_wheel_open_;
+                opts.weapon_wheel_hover = weapon_wheel_hover_;
+
+                renderer->prepare_frame(*world, *floor, *sim, alpha, eye_world, cam_right, &last_hands_, &opts);
                 if (hud && radar) {
-                    hud->update_and_upload(vk_ctx, *sim, *radar, alpha, true);
+                    hud->update_and_upload(vk_ctx, *sim, *radar, alpha, true, hud_extra);
                 }
             }
 

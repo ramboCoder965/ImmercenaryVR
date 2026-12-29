@@ -102,6 +102,10 @@ public:
     // Procedural Spire Synth control (GoodSpire / BadSpire / HealingSpire)
     void set_spire_synth(SpireSynthKind kind, float intensity = 0.45f);
 
+    // Optional procedural world audio: pavement footsteps, lake wading splashes, & subtle city wind/hum bed
+    void play_footstep(bool in_lake, bool left_foot);
+    void set_world_ambience(float intensity, bool in_arena = false);
+
     // Mix `frames` stereo 44.1 kHz int16 samples into `out_lr` (length = frames * 2).
     // Thread-safe; called by SDL3/AAudio callback or directly by unit tests.
     void mix_stereo_i16(int16_t* out_lr, size_t frames);
@@ -111,6 +115,16 @@ public:
 
     void set_master_volume(float vol) { master_vol_.store(vol); }
     void set_hrtf_itd_enabled(bool en) { hrtf_itd_.store(en); }
+    void set_binaural_3d_enabled(bool en) { binaural_3d_.store(en); hrtf_itd_.store(en); }
+    bool is_binaural_3d_enabled() const { return binaural_3d_.load(); }
+    void set_reverb_environment(bool in_arena);
+
+    // Live 6DoF listener pose in Immercenary world coordinates (x=East, y=North, z=Up).
+    // Called every frame from OpenXR HMD pose or Desktop camera so active 3D voices rotate smoothly with your head.
+    void set_listener_pose(float wx, float wy, float wz,
+                           float fwd_x, float fwd_y, float fwd_z,
+                           float right_x, float right_y, float right_z,
+                           float up_x, float up_y, float up_z);
 
 private:
     struct Voice {
@@ -121,11 +135,26 @@ private:
         float gain_r = 1.0f;
         int delay_l = 0;
         int delay_r = 0;
+        bool spatial = false;
+        float src_x = 0.0f;
+        float src_y = 0.0f;
+        float src_z = 0.0f;
+        float base_vol = 1.0f;
+        float lp_l = 0.0f;
+        float lp_r = 0.0f;
+        float lp_alpha_l = 1.0f;
+        float lp_alpha_r = 1.0f;
     };
 
+    void update_voice_3d_params(Voice& v) const;
+    void ensure_procedural_clips();
     void synth_spire_sample(float& out_l, float& out_r);
+    void synth_ambience_sample(float& out_l, float& out_r);
+    void process_reverb_sample(float in_l, float in_r, float& out_l, float& out_r);
 
     std::array<AudioClip, SFX_COUNT> sfx_{};
+    AudioClip proc_step_pavement_{};
+    AudioClip proc_step_splash_{};
     AudioClip music_{};
     size_t music_cursor_ = 0;
     bool music_playing_ = false;
@@ -135,6 +164,26 @@ private:
     std::array<Voice, kMaxVoices> voices_{};
     std::deque<int16_t> stream_fifo_;  // interleaved stereo 44.1 kHz
 
+    // Live 6DoF listener pose (world coords: x=East, y=North, z=Up)
+    bool listener_pose_valid_ = false;
+    float lis_x_ = 0.0f, lis_y_ = -200.0f, lis_z_ = 10.0f;
+    float lis_fx_ = 0.0f, lis_fy_ = 1.0f, lis_fz_ = 0.0f;
+    float lis_rx_ = 1.0f, lis_ry_ = 0.0f, lis_rz_ = 0.0f;
+    float lis_ux_ = 0.0f, lis_uy_ = 0.0f, lis_uz_ = 1.0f;
+
+    // Compact stereo Schroeder/early-reflection acoustic reverb tank
+    static constexpr size_t kRevLenL1 = 1559;
+    static constexpr size_t kRevLenR1 = 1627;
+    static constexpr size_t kRevLenL2 = 2287;
+    static constexpr size_t kRevLenR2 = 2411;
+    std::array<float, kRevLenL1> rev_l1_{};
+    std::array<float, kRevLenR1> rev_r1_{};
+    std::array<float, kRevLenL2> rev_l2_{};
+    std::array<float, kRevLenR2> rev_r2_{};
+    size_t rev_idx_l1_ = 0, rev_idx_r1_ = 0, rev_idx_l2_ = 0, rev_idx_r2_ = 0;
+    float rev_damp_l_ = 0.0f, rev_damp_r_ = 0.0f;
+    bool reverb_in_arena_ = false;
+
     SpireSynthKind spire_kind_ = SpireSynthKind::None;
     float spire_intensity_ = 0.0f;
     double spire_phase1_ = 0.0;
@@ -142,9 +191,18 @@ private:
     double spire_phase3_ = 0.0;
     double spire_lfo_ = 0.0;
 
+    float ambience_intensity_ = 0.0f;
+    bool ambience_arena_ = false;
+    uint32_t amb_rng_ = 0x9e3779b9u;
+    float amb_lp_l_ = 0.0f;
+    float amb_lp_r_ = 0.0f;
+    double amb_lfo_ = 0.0;
+    double amb_hum_phase_ = 0.0;
+
     std::atomic<bool> music_enabled_{true};
     std::atomic<float> master_vol_{0.85f};
     std::atomic<bool> hrtf_itd_{true};
+    std::atomic<bool> binaural_3d_{true};
 
     mutable std::mutex mtx_;
     bool device_running_ = false;

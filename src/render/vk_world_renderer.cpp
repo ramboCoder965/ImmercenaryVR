@@ -18,14 +18,30 @@ struct PushConstants {
     glm::vec4 flags;
 };
 
+struct PointLightGpu {
+    glm::vec4 pos_radius;   // xyz = world pos (m), w = radius (m)
+    glm::vec4 color_int;    // rgb = color, w = intensity
+};
+
+struct LightingUboGpu {
+    glm::vec4 style_params;     // x = style (0..2), y = dyn_light (0/1), z = light_count, w = shadow_count
+    glm::vec4 ambient_mood;     // rgb = mood tint, w = mood strength
+    glm::vec4 spot_pos_range;   // xyz = flashlight pos, w = range (0 = off)
+    glm::vec4 spot_dir_cos;     // xyz = flashlight dir, w = outer cos
+    glm::vec4 spot_color_inner; // rgb = flashlight color, w = inner cos
+    PointLightGpu lights[16];
+    glm::vec4 shadows[24];      // xyz = shadow caster pos, w = radius (m)
+};
+static_assert(sizeof(LightingUboGpu) == 976, "LightingUboGpu must match std140 layout");
+
 struct FxPushConstants {
     glm::mat4 view_proj;
 };
 
 constexpr size_t kMaxFloorQuads = 41 * 41 + 32;  // 35x35 floor patch + 24-segment 360-deg VR sky ring
 constexpr size_t kMaxSpriteQuads = 2048;
-constexpr size_t kMaxFxVerts = 16384;
-constexpr size_t kMaxFxInds = 32768;
+constexpr size_t kMaxFxVerts = 24576;
+constexpr size_t kMaxFxInds = 49152;
 
 // 6 characters store 5 views (0..4) and mirror views 5,6,7 onto 3,2,1 (docs/24, docs/25).
 bool char_mirrors_views(int cid) {
@@ -182,72 +198,115 @@ bool VkWorldRenderer::upload_atlas(VkContext& vk, const TextureAtlas& atlas, Gpu
         return false;
     }
 
-    if (out.desc_set == VK_NULL_HANDLE) {
-        VkDescriptorSetAllocateInfo dsai{};
-        dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-        dsai.descriptorPool = desc_pool_;
-        dsai.descriptorSetCount = 1;
-        dsai.pSetLayouts = &desc_layout_;
-        if (vkAllocateDescriptorSets(vk.device(), &dsai, &out.desc_set) != VK_SUCCESS) {
-            destroy_texture(vk, out);
-            return false;
+    auto alloc_and_update = [&](VkDescriptorSet& ds, VkSampler samp) -> bool {
+        if (ds == VK_NULL_HANDLE) {
+            VkDescriptorSetAllocateInfo dsai{};
+            dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+            dsai.descriptorPool = desc_pool_;
+            dsai.descriptorSetCount = 1;
+            dsai.pSetLayouts = &desc_layout_;
+            if (vkAllocateDescriptorSets(vk.device(), &dsai, &ds) != VK_SUCCESS) {
+                return false;
+            }
         }
+        VkDescriptorImageInfo dii{};
+        dii.sampler = samp;
+        dii.imageView = out.view;
+        dii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+        VkDescriptorBufferInfo dbi{};
+        dbi.buffer = lighting_ubo_.buffer;
+        dbi.offset = 0;
+        dbi.range = sizeof(LightingUboGpu);
+
+        VkWriteDescriptorSet writes[2]{};
+        writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[0].dstSet = ds;
+        writes[0].dstBinding = 0;
+        writes[0].descriptorCount = 1;
+        writes[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        writes[0].pImageInfo = &dii;
+
+        writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[1].dstSet = ds;
+        writes[1].dstBinding = 1;
+        writes[1].descriptorCount = 1;
+        writes[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        writes[1].pBufferInfo = &dbi;
+
+        vkUpdateDescriptorSets(vk.device(), 2, writes, 0, nullptr);
+        return true;
+    };
+
+    if (!alloc_and_update(out.desc_set_linear, sampler_linear_) ||
+        !alloc_and_update(out.desc_set_nearest, sampler_nearest_)) {
+        destroy_texture(vk, out);
+        return false;
     }
-
-    VkDescriptorImageInfo dii{};
-    dii.sampler = sampler_;
-    dii.imageView = out.view;
-    dii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-
-    VkWriteDescriptorSet wds{};
-    wds.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    wds.dstSet = out.desc_set;
-    wds.dstBinding = 0;
-    wds.descriptorCount = 1;
-    wds.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    wds.pImageInfo = &dii;
-    vkUpdateDescriptorSets(vk.device(), 1, &wds, 0, nullptr);
     return true;
 }
 
 void VkWorldRenderer::destroy_texture(VkContext& vk, GpuTexture& tex, bool keep_desc_set) {
-    VkDescriptorSet saved_ds = keep_desc_set ? tex.desc_set : VK_NULL_HANDLE;
+    VkDescriptorSet saved_lin = keep_desc_set ? tex.desc_set_linear : VK_NULL_HANDLE;
+    VkDescriptorSet saved_near = keep_desc_set ? tex.desc_set_nearest : VK_NULL_HANDLE;
     if (tex.view != VK_NULL_HANDLE) vkDestroyImageView(vk.device(), tex.view, nullptr);
     if (tex.image != VK_NULL_HANDLE) vkDestroyImage(vk.device(), tex.image, nullptr);
     if (tex.memory != VK_NULL_HANDLE) vkFreeMemory(vk.device(), tex.memory, nullptr);
     tex = {};
-    tex.desc_set = saved_ds;
+    tex.desc_set_linear = saved_lin;
+    tex.desc_set_nearest = saved_near;
 }
 
 bool VkWorldRenderer::create_pipeline(VkContext& vk) {
-    VkDescriptorSetLayoutBinding binding{};
-    binding.binding = 0;
-    binding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    binding.descriptorCount = 1;
-    binding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    VkDescriptorSetLayoutBinding bindings[2]{};
+    bindings[0].binding = 0;
+    bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    bindings[0].descriptorCount = 1;
+    bindings[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+
+    bindings[1].binding = 1;
+    bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    bindings[1].descriptorCount = 1;
+    bindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 
     VkDescriptorSetLayoutCreateInfo dslci{};
     dslci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    dslci.bindingCount = 1;
-    dslci.pBindings = &binding;
+    dslci.bindingCount = 2;
+    dslci.pBindings = bindings;
     if (vkCreateDescriptorSetLayout(vk.device(), &dslci, nullptr, &desc_layout_) != VK_SUCCESS) return false;
 
-    VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4};
+    VkDescriptorPoolSize pool_sizes[2]{
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8},
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 8},
+    };
     VkDescriptorPoolCreateInfo dpci{};
     dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    dpci.maxSets = 4;
-    dpci.poolSizeCount = 1;
-    dpci.pPoolSizes = &pool_size;
+    dpci.maxSets = 8;
+    dpci.poolSizeCount = 2;
+    dpci.pPoolSizes = pool_sizes;
     if (vkCreateDescriptorPool(vk.device(), &dpci, nullptr, &desc_pool_) != VK_SUCCESS) return false;
+
+    if (!create_buffer(vk, sizeof(LightingUboGpu), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                       lighting_ubo_, true)) {
+        return false;
+    }
+    LightingUboGpu init_ubo{};
+    init_ubo.ambient_mood = {1.0f, 1.0f, 1.0f, 0.0f};
+    std::memcpy(lighting_ubo_.mapped, &init_ubo, sizeof(init_ubo));
 
     VkSamplerCreateInfo sci{};
     sci.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-    sci.magFilter = VK_FILTER_NEAREST;
+    sci.magFilter = VK_FILTER_LINEAR;
     sci.minFilter = VK_FILTER_LINEAR;
     sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    if (vkCreateSampler(vk.device(), &sci, nullptr, &sampler_) != VK_SUCCESS) return false;
+    if (vkCreateSampler(vk.device(), &sci, nullptr, &sampler_linear_) != VK_SUCCESS) return false;
+
+    sci.magFilter = VK_FILTER_NEAREST;
+    sci.minFilter = VK_FILTER_NEAREST;
+    if (vkCreateSampler(vk.device(), &sci, nullptr, &sampler_nearest_) != VK_SUCCESS) return false;
 
     VkPushConstantRange pcr{};
     pcr.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -736,7 +795,222 @@ bool VkWorldRenderer::init(VkContext& vk,
     return true;
 }
 
-void VkWorldRenderer::build_fx_geometry(const WorldSim& sim, float alpha, const VrHandVisual* vr_hands) {
+void VkWorldRenderer::build_lighting_ubo(const WorldB3D& world, const WorldSim& sim, float alpha,
+                                         const glm::vec3& eye_pos_m, const VrHandVisual* vr_hands,
+                                         const WorldRenderOptions& opts) {
+    if (!lighting_ubo_.mapped) return;
+
+    LightingUboGpu ubo{};
+    const float t = static_cast<float>(sim.sim_time_sec());
+    const float px = sim.interp_x(alpha);
+    const float py = sim.interp_y(alpha);
+
+    // Arena / overworld mood tinting (with Dynamic Day/Night / Neon Weather Cycle in Overworld)
+    glm::vec4 mood(0.82f, 0.90f, 1.12f, 0.30f);  // Cyber-Midnight default
+    if (opts.active_boss_cid < 0) {
+        const glm::vec4 c_midnight(0.82f, 0.90f, 1.12f, 0.30f);
+        const glm::vec4 c_dusk(1.20f, 0.78f, 1.06f, 0.38f);
+        const glm::vec4 c_dawn(0.92f, 1.10f, 1.24f, 0.32f);
+        if (opts.sky_time_mode == 1) {
+            mood = c_midnight;
+        } else if (opts.sky_time_mode == 2) {
+            mood = c_dusk;
+        } else if (opts.sky_time_mode == 3) {
+            mood = c_dawn;
+        } else {
+            // Smooth 180-second auto cycle: Midnight -> Dusk -> Dawn -> Midnight
+            float phase = std::fmod(t / 60.0f, 3.0f);
+            if (phase < 1.0f) mood = glm::mix(c_midnight, c_dusk, phase);
+            else if (phase < 2.0f) mood = glm::mix(c_dusk, c_dawn, phase - 1.0f);
+            else mood = glm::mix(c_dawn, c_midnight, phase - 2.0f);
+        }
+    } else switch (opts.active_boss_cid) {
+        case 6:  // Medusa (Pyramid): warm flickering amber torchlight
+            mood = {1.22f, 0.90f, 0.62f, 0.45f};
+            break;
+        case 7:  // Chameleon (Mansion): moody emerald-noir
+            mood = {0.75f, 1.06f, 0.85f, 0.42f};
+            break;
+        case 8:  // Tesla (Power Plant): pulsing electric blue
+            mood = {0.68f, 0.95f, 1.35f + 0.14f * std::sin(t * 7.5f), 0.50f};
+            break;
+        case 9:  // Balkan (Dungeon): crimson forge glow
+            mood = {1.20f, 0.76f, 0.70f, 0.46f};
+            break;
+        case 10: // Stiletto: neon magenta
+            mood = {1.16f, 0.78f, 1.16f, 0.40f};
+            break;
+        case 11:
+        case 12:
+        case 13:
+            mood = {0.84f, 0.98f, 1.16f, 0.36f};
+            break;
+        case 14: // Loki (Stadium): bright cool floodlights
+            mood = {1.08f, 1.08f, 1.14f, 0.32f};
+            break;
+        case 16:
+        case 17:
+        case 18: // Perfect One: electric gold/violet pulse
+            mood = {1.12f, 0.94f, 1.24f + 0.12f * std::sin(t * 5.0f), 0.45f};
+            break;
+        default:
+            break;
+    }
+    ubo.ambient_mood = mood;
+
+    int light_count = 0;
+    auto push_light = [&](const glm::vec3& pos_m, float radius_m, const glm::vec3& col, float intensity) {
+        if (light_count >= 16 || radius_m <= 0.1f || intensity <= 0.01f) return;
+        ubo.lights[light_count].pos_radius = {pos_m.x, pos_m.y, pos_m.z, radius_m};
+        ubo.lights[light_count].color_int = {col.r, col.g, col.b, intensity};
+        ++light_count;
+    };
+
+    if (opts.visual_style == VisualStyle::Enhanced && opts.dynamic_lighting) {
+        // 1. Instant muzzle flash light
+        if (opts.muzzle_flash_01 > 0.02f) {
+            glm::vec3 flash_pos = eye_pos_m + opts.cam_forward_m * 0.45f;
+            if (vr_hands) {
+                bool dom_valid = vr_hands->left_handed ? vr_hands->left_valid : vr_hands->right_valid;
+                if (dom_valid) {
+                    glm::vec3 dom_pos = vr_hands->left_handed ? vr_hands->left_pos_m : vr_hands->right_pos_m;
+                    glm::quat dom_rot = vr_hands->left_handed ? vr_hands->left_rot : vr_hands->right_rot;
+                    flash_pos = dom_pos + (dom_rot * glm::vec3(0.0f, 0.0f, -1.0f)) * 0.22f;
+                }
+            }
+            glm::vec4 wc = weapon_fx_color(sim.active_weapon_id(), true);
+            push_light(flash_pos, 7.5f, glm::vec3(wc.r, wc.g, wc.b), 1.65f * opts.muzzle_flash_01);
+        }
+
+        // 2. Active explosions & flying projectiles (explosions first so detonations always light the scene)
+        for (int pass = 0; pass < 2 && light_count < 12; ++pass) {
+            for (const auto& p : sim.combat().projectiles()) {
+                if (p.state == PROJ_FREE || light_count >= 12) continue;
+                bool is_det = (p.state != PROJ_FLIGHT && p.state != PROJ_LAUNCH);
+                if ((pass == 0) != is_det) continue;
+                float ix = p.prev_x + (p.x - p.prev_x) * alpha;
+                float iy = p.prev_y + (p.y - p.prev_y) * alpha;
+                float iz = p.prev_z + (p.z - p.prev_z) * alpha;
+                glm::vec3 pos_m = world_to_vk(ix, iy, iz);
+                glm::vec4 wc = weapon_fx_color(p.weapon_id, p.from_player);
+                if (is_det) {
+                    float rad = (p.weapon_id == WPN_NUKE) ? 20.0f : 11.5f;
+                    push_light(pos_m, rad, glm::vec3(wc.r, wc.g, wc.b), 2.15f);
+                } else {
+                    push_light(pos_m, 6.5f, glm::vec3(wc.r, wc.g, wc.b), 1.25f);
+                }
+            }
+        }
+
+        // 3. Boss invulnerability / aura light
+        for (const auto& m : sim.movers()) {
+            if (light_count >= 14) break;
+            if (m.crashed) continue;
+            if (m.invulnerable || m.cid >= 16) {
+                float mx = static_cast<float>(m.x) / 65536.0f;
+                float my = static_cast<float>(m.y) / 65536.0f;
+                glm::vec3 pos_m = world_to_vk(mx, my, m.ground_offset + m.height * 0.5f);
+                float pulse = 0.85f + 0.25f * std::sin(t * 7.0f);
+                glm::vec3 col = (m.cid >= 16) ? glm::vec3(1.0f, 0.65f, 1.0f) : glm::vec3(0.30f, 0.85f, 1.0f);
+                push_light(pos_m, 10.5f, col, 1.35f * pulse);
+            }
+        }
+
+        // 4. Boss arena signature animated props (torches, plasma, flames, fireplace)
+        if (!arena_prop_rects_.empty()) {
+            constexpr float kPropCoords[4][2] = {{-52.0f, 52.0f}, {52.0f, 52.0f}, {-52.0f, -52.0f}, {52.0f, -52.0f}};
+            glm::vec3 prop_col = (opts.active_boss_cid == 8) ? glm::vec3(0.35f, 0.75f, 1.0f)
+                                                             : glm::vec3(1.0f, 0.62f, 0.22f);
+            for (int i = 0; i < 4 && light_count < 16; ++i) {
+                float flick = 0.82f + 0.18f * std::sin(t * 11.0f + static_cast<float>(i) * 1.9f);
+                push_light(world_to_vk(kPropCoords[i][0], kPropCoords[i][1], 14.0f), 14.0f, prop_col, 1.25f * flick);
+            }
+        }
+
+        // 5. Nearest bright world props (retail pr.bright potflames / torches)
+        if (light_count < 16) {
+            for (const auto& pr : world.props) {
+                if (!pr.bright || light_count >= 16) continue;
+                float dx = pr.x - px, dy = pr.y - py;
+                if (dx * dx + dy * dy > 160.0f * 160.0f) continue;
+                float flick = 0.80f + 0.20f * std::sin(t * 13.0f + pr.x * 0.17f + pr.y * 0.13f);
+                push_light(world_to_vk(pr.x, pr.y, pr.z + pr.h * 0.6f), 9.5f,
+                           {1.0f, 0.64f, 0.24f}, 1.20f * flick);
+            }
+        }
+
+        // 6. Nearby Huffman drops (cool cyan shimmer)
+        if (light_count < 16) {
+            for (const auto& m : sim.movers()) {
+                if (!m.crashed || !m.huffman_available || light_count >= 16) continue;
+                float mx = static_cast<float>(m.x) / 65536.0f;
+                float my = static_cast<float>(m.y) / 65536.0f;
+                float dx = mx - px, dy = my - py;
+                if (dx * dx + dy * dy > 110.0f * 110.0f) continue;
+                push_light(world_to_vk(mx, my, 4.5f), 6.0f, {0.30f, 0.92f, 1.0f}, 0.90f);
+            }
+        }
+
+        // 7. VR Wrist / Weapon Flashlight Spotlight (falls back to camera forward on Desktop)
+        if (opts.wrist_flashlight) {
+            glm::vec3 spos = eye_pos_m;
+            glm::vec3 sdir = glm::normalize(opts.cam_forward_m);
+            if (!std::isfinite(sdir.x)) sdir = {0.0f, 0.0f, -1.0f};
+            if (vr_hands) {
+                bool dom_valid = vr_hands->left_handed ? vr_hands->left_valid : vr_hands->right_valid;
+                if (dom_valid) {
+                    glm::vec3 dom_pos = vr_hands->left_handed ? vr_hands->left_pos_m : vr_hands->right_pos_m;
+                    glm::quat dom_rot = vr_hands->left_handed ? vr_hands->left_rot : vr_hands->right_rot;
+                    sdir = glm::normalize(dom_rot * glm::vec3(0.0f, 0.0f, -1.0f));
+                    spos = dom_pos + sdir * 0.15f;
+                }
+            }
+            float range = (opts.active_boss_cid >= 0) ? 26.0f : 20.0f;
+            ubo.spot_pos_range = {spos.x, spos.y, spos.z, range};
+            ubo.spot_dir_cos = {sdir.x, sdir.y, sdir.z, 0.84f};       // ~33 deg outer cone
+            ubo.spot_color_inner = {0.90f, 0.96f, 1.05f, 0.95f};     // ~18 deg inner cone
+        }
+    }
+
+    // 8. Soft circular ground contact blob shadows under nearby movers & props
+    int shadow_count = 0;
+    if (opts.visual_style == VisualStyle::Enhanced && opts.dynamic_lighting) {
+        constexpr float s = WorldSim::kWorldToMeters;
+        for (const auto& m : sim.movers()) {
+            if (shadow_count >= 24) break;
+            if (m.crashed || m.cloaked) continue;
+            float mx = static_cast<float>(m.prev_x + static_cast<int32_t>((m.x - m.prev_x) * alpha)) / 65536.0f;
+            float my = static_cast<float>(m.prev_y + static_cast<int32_t>((m.y - m.prev_y) * alpha)) / 65536.0f;
+            float dx = mx - px, dy = my - py;
+            if (dx * dx + dy * dy > 180.0f * 180.0f) continue;
+            glm::vec3 pm = world_to_vk(mx, my, 0.0f);
+            float rad_m = std::clamp(m.width * s * 0.45f, 0.45f, 2.2f);
+            ubo.shadows[shadow_count++] = {pm.x, pm.y, pm.z, rad_m};
+        }
+        for (const auto& pr : world.props) {
+            if (shadow_count >= 24) break;
+            float dx = pr.x - px, dy = pr.y - py;
+            if (dx * dx + dy * dy > 110.0f * 110.0f) continue;
+            glm::vec3 pm = world_to_vk(pr.x, pr.y, 0.0f);
+            float rad_m = std::clamp(pr.w * s * 0.38f, 0.35f, 1.8f);
+            ubo.shadows[shadow_count++] = {pm.x, pm.y, pm.z, rad_m};
+        }
+    }
+
+    last_light_count_ = light_count;
+    last_shadow_count_ = shadow_count;
+    ubo.style_params = {
+        static_cast<float>(opts.visual_style),
+        opts.dynamic_lighting ? 1.0f : 0.0f,
+        static_cast<float>(light_count),
+        static_cast<float>(shadow_count),
+    };
+    std::memcpy(lighting_ubo_.mapped, &ubo, sizeof(ubo));
+}
+
+void VkWorldRenderer::build_fx_geometry(const WorldB3D& world, const FloorAssets& floor,
+                                        const WorldSim& sim, float alpha,
+                                        const VrHandVisual* vr_hands, const WorldRenderOptions& opts) {
     fx_verts_cpu_.clear();
     fx_inds_cpu_.clear();
 
@@ -851,6 +1125,19 @@ void VkWorldRenderer::build_fx_geometry(const WorldSim& sim, float alpha, const 
             glm::vec4 ecol(col.r, col.g, col.b, (1.0f - frac) * 0.72f);
             push_octahedron(pos_m, r, t * 6.0f, ecol);
             push_octahedron(pos_m, r * 0.55f, -t * 9.0f, {1.0f, 0.96f, 0.85f, (1.0f - frac) * 0.85f});
+
+            // Radial impact spark burst streaks
+            if (opts.ambient_particles) {
+                for (int si = 0; si < 8; ++si) {
+                    float sa = static_cast<float>(si) * 0.785398f + static_cast<float>(p.weapon_id) * 0.6f;
+                    float el = ((si & 1) ? 0.35f : -0.15f) + 0.25f * std::sin(sa * 2.1f);
+                    glm::vec3 sdir = glm::normalize(glm::vec3(std::cos(sa), el, std::sin(sa)));
+                    float dist0 = r * (0.65f + 0.55f * frac);
+                    float dist1 = dist0 + 0.55f + 0.45f * (1.0f - frac);
+                    glm::vec4 scol(1.0f, 0.85f * col.g + 0.15f, 0.7f * col.b + 0.3f, (1.0f - frac) * 0.88f);
+                    push_beam(pos_m + sdir * dist0, pos_m + sdir * dist1, 0.035f, scol);
+                }
+            }
         }
     }
 
@@ -899,7 +1186,76 @@ void VkWorldRenderer::build_fx_geometry(const WorldSim& sim, float alpha, const 
         push_octahedron(c, 2.2f + 0.25f * std::sin(t * 10.0f), t * 4.0f, {0.35f, 0.85f, 1.0f, 0.42f});
     }
 
-    // 4. 6DoF VR Cyber-Arm / Emitter & Aiming Laser on Dominant Hand + Off-Hand Wrist Cuff
+    // 3c. Optional 3D Stereo Weather / Arena Embers / Data-Motes & Water Wading Ripples
+    if (opts.ambient_particles && opts.visual_style == VisualStyle::Enhanced) {
+        const glm::vec3 p_vk = world_to_vk(px, py, 0.0f);
+        const bool in_arena = (opts.active_boss_cid >= 0);
+        const bool hot_arena = (opts.active_boss_cid == 6 || opts.active_boss_cid == 9);
+        const bool elec_arena = (opts.active_boss_cid == 8 || opts.active_boss_cid >= 16);
+
+        // 80 deterministic 3D stereo particles wrapping in a 22m x 10m x 22m box around player
+        constexpr int kNumParticles = 80;
+        for (int i = 0; i < kNumParticles; ++i) {
+            uint32_t h = static_cast<uint32_t>(i) * 2654435761u;
+            auto h01 = [&](uint32_t salt) -> float {
+                uint32_t x = h ^ (salt * 2246822519u);
+                x ^= x >> 15;
+                x *= 0x85ebca6bu;
+                return static_cast<float>(x & 0xffffu) / 65535.0f;
+            };
+            float rx = (h01(1) - 0.5f) * 22.0f;
+            float rz = (h01(2) - 0.5f) * 22.0f;
+            float phase = h01(3);
+            if (!in_arena && (i % 4 != 0)) {
+                // Neon cyber-rain streak falling diagonally
+                float fy = 10.0f - std::fmod(phase * 10.0f + t * (5.2f + h01(4) * 2.5f), 10.0f);
+                glm::vec3 top = p_vk + glm::vec3(rx, fy, rz);
+                glm::vec3 bot = top + glm::vec3(0.08f, -0.42f, 0.05f);
+                push_beam(top, bot, 0.008f, {0.30f, 0.85f, 1.0f, 0.34f});
+            } else {
+                // Rising glowing embers / electric sparks / drifting cyberpunk data-motes
+                float speed = hot_arena ? 1.6f : (elec_arena ? 2.4f : 0.65f);
+                float fy = std::fmod(phase * 8.0f + t * speed, 8.0f) + 0.3f;
+                float sway = 0.35f * std::sin(t * 2.2f + phase * 6.28f);
+                glm::vec3 pos = p_vk + glm::vec3(rx + sway, fy, rz + sway * 0.7f);
+                glm::vec4 pcol = hot_arena ? glm::vec4(1.0f, 0.55f, 0.15f, 0.68f)
+                               : elec_arena ? glm::vec4(0.45f, 0.85f, 1.0f, 0.72f)
+                                            : glm::vec4(0.40f, 1.0f, 0.88f, 0.50f);
+                push_octahedron(pos, 0.045f, t * 4.0f + phase * 6.0f, pcol);
+            }
+        }
+
+        // Expanding 3D water-ripple rings on lake tiles
+        auto push_ripple_ring = [&](const glm::vec3& center_m, float r_m, float a_alpha) {
+            constexpr int kSegs = 12;
+            constexpr float kStep = 6.28318530718f / kSegs;
+            glm::vec4 rcol(0.42f, 0.90f, 1.0f, a_alpha);
+            for (int k = 0; k < kSegs; ++k) {
+                float a0 = k * kStep;
+                float a1 = (k + 1) * kStep;
+                glm::vec3 p0 = center_m + glm::vec3(std::cos(a0) * r_m, 0.04f, std::sin(a0) * r_m);
+                glm::vec3 p1 = center_m + glm::vec3(std::cos(a1) * r_m, 0.04f, std::sin(a1) * r_m);
+                push_beam(p0, p1, 0.018f, rcol);
+            }
+        };
+        if (!sim.in_encounter() && !sim.is_final_encounter() && floor.tile_at_world(px, py) == 9) {
+            for (int ri = 0; ri < 2; ++ri) {
+                float frac = std::fmod(t * 0.85f + ri * 0.5f, 1.0f);
+                push_ripple_ring(p_vk, 0.35f + frac * 1.45f, (1.0f - frac) * 0.55f);
+            }
+        }
+        for (const auto& m : sim.movers()) {
+            if (m.crashed || !m.in_lake) continue;
+            float mx = static_cast<float>(m.x) / 65536.0f;
+            float my = static_cast<float>(m.y) / 65536.0f;
+            float dx = mx - px, dy = my - py;
+            if (dx * dx + dy * dy > 110.0f * 110.0f) continue;
+            float frac = std::fmod(t * 0.75f + mx * 0.03f, 1.0f);
+            push_ripple_ring(world_to_vk(mx, my, 0.0f), 0.30f + frac * 1.35f, (1.0f - frac) * 0.42f);
+        }
+    }
+
+    // 4. 6DoF VR Cyber-Arm / Emitter (with Recoil & Energy Coils) + Smart Raycast Laser Lock-On
     if (vr_hands) {
         const bool dom_valid = vr_hands->left_handed ? vr_hands->left_valid : vr_hands->right_valid;
         const glm::vec3 dom_pos = vr_hands->left_handed ? vr_hands->left_pos_m : vr_hands->right_pos_m;
@@ -910,22 +1266,280 @@ void VkWorldRenderer::build_fx_geometry(const WorldSim& sim, float alpha, const 
         const glm::quat off_rot = vr_hands->left_handed ? vr_hands->right_rot : vr_hands->left_rot;
 
         if (dom_valid) {
-            glm::vec3 fwd = dom_rot * glm::vec3(0.0f, 0.0f, -1.0f);
-            glm::vec3 emitter_center = dom_pos - fwd * 0.04f;
-            glm::vec3 muzzle = dom_pos + fwd * 0.14f;
-            glm::vec4 wcol = weapon_fx_color(sim.active_weapon_id(), true);
+            // Apply tactile kickback recoil offset + subtle upward pitch kick
+            float rec = std::clamp(opts.recoil_01, 0.0f, 1.0f);
+            glm::quat rec_rot = dom_rot * glm::angleAxis(rec * 0.14f, glm::vec3(1.0f, 0.0f, 0.0f));
+            glm::vec3 fwd = glm::normalize(rec_rot * glm::vec3(0.0f, 0.0f, -1.0f));
+            glm::vec3 rec_pos = dom_pos - fwd * (rec * 0.055f);
+            glm::vec3 emitter_center = rec_pos - fwd * 0.04f;
+            glm::vec3 muzzle = rec_pos + fwd * 0.14f;
 
-            // Sleek dark metallic cyber-emitter housing + glowing barrel core
-            push_box(emitter_center, dom_rot, {0.032f, 0.028f, 0.11f}, {0.14f, 0.18f, 0.24f, 0.95f});
-            push_box(dom_pos + fwd * 0.09f, dom_rot, {0.014f, 0.014f, 0.055f}, wcol);
+            int wid = sim.active_weapon_id();
+            glm::vec4 wcol = weapon_fx_color(wid, true);
+            bool low_ammo = SaveState::weapon_is_consumable(wid) && sim.save().have_ammo(wid) <= 2;
+            glm::vec4 core_col = wcol;
+            if (low_ammo && std::sin(t * 14.0f) > 0.0f) {
+                core_col = {1.0f, 0.25f, 0.12f, 0.98f};
+            }
 
-            // Aiming laser sight extending from muzzle along 6DoF hand aim ray
-            glm::vec3 laser_end = muzzle + fwd * vr_hands->laser_length_m;
-            push_beam(muzzle, laser_end, 0.0045f, {wcol.r, wcol.g, wcol.b, 0.55f});
+            // Sleek dark metallic cyber-emitter housing + glowing barrel core + 3 weapon energy coils
+            push_box(emitter_center, rec_rot, {0.032f, 0.028f, 0.11f}, {0.14f, 0.18f, 0.24f, 0.95f});
+            push_box(rec_pos + fwd * 0.09f, rec_rot, {0.014f, 0.014f, 0.055f}, core_col);
+            for (int ci = 0; ci < 3; ++ci) {
+                float off_z = 0.02f + ci * 0.035f;
+                float pulse = 0.78f + 0.22f * std::sin(t * 9.0f - ci * 1.1f);
+                push_box(rec_pos + fwd * off_z, rec_rot, {0.036f, 0.032f, 0.006f},
+                         {wcol.r * pulse, wcol.g * pulse, wcol.b * pulse, 0.92f});
+            }
+
+            // Muzzle flash 3D star on fire
+            if (opts.muzzle_flash_01 > 0.08f) {
+                push_octahedron(muzzle + fwd * 0.04f, 0.06f + 0.07f * opts.muzzle_flash_01,
+                                t * 25.0f, {1.0f, 0.98f, 0.88f, opts.muzzle_flash_01 * 0.92f});
+            }
+
+            // Smart VR Laser Raycast: clip against floor, walls, and living movers
+            float best_t = vr_hands->laser_length_m;
+            bool hit_surface = false;
+            const MoverState* locked_mover = nullptr;
+            glm::vec3 locked_pos_m{0.0f};
+
+            // Floor plane hit (y = 0)
+            if (fwd.y < -0.01f && muzzle.y > 0.01f) {
+                float ft = -muzzle.y / fwd.y;
+                if (ft > 0.1f && ft < best_t) {
+                    best_t = ft;
+                    hit_surface = true;
+                }
+            }
+
+            // Wall segment hit (2D XZ ray vs nearby B3D wall quads)
+            for (const auto& q : world.quads) {
+                glm::vec3 a = world_to_vk(q.v[0][0], q.v[0][1], q.v[0][2]);
+                glm::vec3 b = world_to_vk(q.v[1][0], q.v[1][1], q.v[1][2]);
+                float min_y = std::min(q.v[0][2], q.v[3][2]) * WorldSim::kWorldToMeters;
+                float max_y = std::max(q.v[0][2], q.v[3][2]) * WorldSim::kWorldToMeters;
+                // 2D ray-segment intersection in XZ
+                float rx = fwd.x, rz = fwd.z;
+                float sx = b.x - a.x, sz = b.z - a.z;
+                float denom = rx * sz - rz * sx;
+                if (std::abs(denom) < 1e-5f) continue;
+                float qpx = a.x - muzzle.x, qpz = a.z - muzzle.z;
+                float rt = (qpx * sz - qpz * sx) / denom;
+                float u = (qpx * rz - qpz * rx) / denom;
+                if (rt > 0.15f && rt < best_t && u >= 0.0f && u <= 1.0f) {
+                    float hy = muzzle.y + fwd.y * rt;
+                    if (hy >= min_y - 0.1f && hy <= max_y + 0.1f) {
+                        best_t = rt;
+                        hit_surface = true;
+                    }
+                }
+            }
+
+            // Living mover cylinder lock-on test
+            for (const auto& m : sim.movers()) {
+                if (m.crashed || m.cloaked) continue;
+                float mx = static_cast<float>(m.prev_x + static_cast<int32_t>((m.x - m.prev_x) * alpha)) / 65536.0f;
+                float my = static_cast<float>(m.prev_y + static_cast<int32_t>((m.y - m.prev_y) * alpha)) / 65536.0f;
+                float h_m = m.height * WorldSim::kWorldToMeters;
+                float r_m = std::max(0.45f, m.width * WorldSim::kWorldToMeters * 0.55f);
+                glm::vec3 center = world_to_vk(mx, my, m.ground_offset + m.height * 0.5f);
+                glm::vec3 to_c = center - muzzle;
+                float proj = glm::dot(to_c, fwd);
+                if (proj > 0.3f && proj < best_t) {
+                    glm::vec3 closest = muzzle + fwd * proj;
+                    float dx = closest.x - center.x;
+                    float dz = closest.z - center.z;
+                    float dy = std::abs(closest.y - center.y);
+                    if (dx * dx + dz * dz <= r_m * r_m && dy <= h_m * 0.62f) {
+                        best_t = proj;
+                        hit_surface = true;
+                        locked_mover = &m;
+                        locked_pos_m = center;
+                    }
+                }
+            }
+
+            glm::vec3 laser_end = muzzle + fwd * best_t;
+            glm::vec4 lcol = locked_mover ? glm::vec4(1.0f, 0.28f, 0.35f, 0.85f)
+                                          : glm::vec4(wcol.r, wcol.g, wcol.b, 0.55f);
+            push_beam(muzzle, laser_end, locked_mover ? 0.006f : 0.0045f, lcol);
+
+            if (hit_surface) {
+                push_octahedron(laser_end, locked_mover ? 0.08f : 0.04f, t * 12.0f,
+                                {lcol.r, lcol.g, lcol.b, 0.95f});
+            }
+
+            // Holographic 3D lock-on diamond & floating health pip bar over targeted enemy
+            if (locked_mover) {
+                float h_m = locked_mover->height * WorldSim::kWorldToMeters;
+                float rad = std::max(0.55f, locked_mover->width * WorldSim::kWorldToMeters * 0.55f);
+                glm::vec4 dcol(1.0f, 0.32f, 0.42f, 0.85f);
+                // Rotating diamond frame around enemy center
+                float spin = t * 3.5f;
+                glm::vec3 d0 = locked_pos_m + glm::vec3(std::cos(spin) * rad, 0.0f, std::sin(spin) * rad);
+                glm::vec3 d1 = locked_pos_m + glm::vec3(-std::sin(spin) * rad, 0.0f, std::cos(spin) * rad);
+                glm::vec3 d2 = locked_pos_m + glm::vec3(-std::cos(spin) * rad, 0.0f, -std::sin(spin) * rad);
+                glm::vec3 d3 = locked_pos_m + glm::vec3(std::sin(spin) * rad, 0.0f, -std::cos(spin) * rad);
+                push_beam(d0, d1, 0.022f, dcol);
+                push_beam(d1, d2, 0.022f, dcol);
+                push_beam(d2, d3, 0.022f, dcol);
+                push_beam(d3, d0, 0.022f, dcol);
+
+                // Floating 3D health bar above enemy head
+                float hp_frac = (locked_mover->dmax > 0)
+                                    ? std::clamp(static_cast<float>(locked_mover->d) /
+                                                 static_cast<float>(locked_mover->dmax), 0.0f, 1.0f)
+                                    : 1.0f;
+                glm::vec3 bar_pos = locked_pos_m + glm::vec3(0.0f, h_m * 0.58f + 0.25f, 0.0f);
+                glm::vec3 side = glm::normalize(glm::cross(fwd, glm::vec3(0.0f, 1.0f, 0.0f)));
+                if (!std::isfinite(side.x)) side = {1.0f, 0.0f, 0.0f};
+                float half_w = 0.48f;
+                glm::vec3 b_left = bar_pos - side * half_w;
+                glm::vec3 b_right = bar_pos + side * half_w;
+                glm::vec3 b_fill = b_left + side * (2.0f * half_w * hp_frac);
+                push_beam(b_left, b_right, 0.032f, {0.10f, 0.12f, 0.18f, 0.78f});
+                push_beam(b_left, b_fill, 0.036f, {1.0f - hp_frac * 0.6f, 0.25f + hp_frac * 0.75f, 0.25f, 0.96f});
+            }
         }
         if (off_valid) {
             // Off-hand cyber-wrist housing behind the diegetic wrist display
             push_box(off_pos, off_rot, {0.038f, 0.020f, 0.065f}, {0.12f, 0.16f, 0.22f, 0.92f});
+
+            // 4b. Interactive 3D Minimap / Tactical Holotable hovering above off-hand wrist when Map is active
+            if (sim.map_large_mode()) {
+                glm::vec3 h_up = off_rot * glm::vec3(0.0f, 1.0f, 0.0f);
+                glm::vec3 h_rt = off_rot * glm::vec3(1.0f, 0.0f, 0.0f);
+                glm::vec3 h_fw = off_rot * glm::vec3(0.0f, 0.0f, -1.0f);
+                glm::vec3 h_center = off_pos + h_up * 0.14f + h_fw * 0.04f;
+                constexpr float kHalf = 0.11f;
+                glm::vec4 frame_col(0.18f, 0.92f, 1.0f, 0.80f);
+                glm::vec4 bg_col(0.02f, 0.08f, 0.16f, 0.55f);
+
+                glm::vec3 c0 = h_center - h_rt * kHalf - h_fw * kHalf;
+                glm::vec3 c1 = h_center + h_rt * kHalf - h_fw * kHalf;
+                glm::vec3 c2 = h_center + h_rt * kHalf + h_fw * kHalf;
+                glm::vec3 c3 = h_center - h_rt * kHalf + h_fw * kHalf;
+                push_quad(c0, c1, c2, c3, bg_col);
+                push_beam(c0, c1, 0.0028f, frame_col);
+                push_beam(c1, c2, 0.0028f, frame_col);
+                push_beam(c2, c3, 0.0028f, frame_col);
+                push_beam(c3, c0, 0.0028f, frame_col);
+                // Player center marker
+                push_octahedron(h_center + h_up * 0.008f, 0.007f, t * 4.0f, {0.25f, 1.0f, 0.45f, 0.95f});
+
+                // Project nearby movers onto the 3D holographic slab (range = 240 world units)
+                float pyaw = glm::radians(sim.yaw_deg() - 90.0f);
+                float cy = std::cos(pyaw), sy = std::sin(pyaw);
+                for (const auto& m : sim.movers()) {
+                    if (m.crashed && !m.huffman_available) continue;
+                    float mx = static_cast<float>(m.x) / 65536.0f - px;
+                    float my = static_cast<float>(m.y) / 65536.0f - py;
+                    // Rotate into player-heading-up frame
+                    float rx_u = mx * cy + my * sy;
+                    float ry_u = -mx * sy + my * cy;
+                    float nx = rx_u / 240.0f;
+                    float ny = ry_u / 240.0f;
+                    if (std::abs(nx) > 0.95f || std::abs(ny) > 0.95f) continue;
+                    glm::vec3 pip_p = h_center + h_rt * (nx * kHalf) + h_fw * (ny * kHalf) + h_up * 0.012f;
+                    glm::vec4 pcol = m.crashed ? glm::vec4(0.30f, 0.95f, 1.0f, 0.90f)
+                                   : (m.cid >= 6 ? glm::vec4(1.0f, 0.25f, 0.95f, 0.98f)
+                                   : (m.alarmed ? glm::vec4(1.0f, 0.22f, 0.18f, 0.95f)
+                                                : glm::vec4(1.0f, 0.78f, 0.20f, 0.85f)));
+                    push_octahedron(pip_p, (m.cid >= 6) ? 0.008f : 0.0045f, t * 3.0f, pcol);
+                }
+            }
+        }
+
+        // 4c. Physical 3D Holographic Radial Weapon Wheel around dominant wrist when held open
+        if (dom_valid && opts.weapon_wheel_open) {
+            static constexpr int kWheelWeapons[8] = {
+                WPN_STANDARD, WPN_BOOMERANG, WPN_HEX, WPN_NUKE,
+                WPN_STUNYA, WPN_PUSHYA, WPN_ICE, WPN_SWITCHYA
+            };
+            glm::vec3 w_fwd = dom_rot * glm::vec3(0.0f, 0.0f, -1.0f);
+            glm::vec3 w_rt = dom_rot * glm::vec3(1.0f, 0.0f, 0.0f);
+            glm::vec3 w_up = dom_rot * glm::vec3(0.0f, 1.0f, 0.0f);
+            glm::vec3 center = dom_pos + w_fwd * 0.22f;
+            constexpr float kRad = 0.115f;
+            constexpr float kStep = 6.28318530718f / 8.0f;
+            for (int i = 0; i < 8; ++i) {
+                float a = i * kStep;
+                glm::vec3 node = center + (w_rt * std::cos(a) + w_up * std::sin(a)) * kRad;
+                int wid = kWheelWeapons[i];
+                bool has = (wid == WPN_STANDARD) || sim.infinite_ammo() || sim.save().have_ammo(wid) > 0;
+                bool sel = (i == opts.weapon_wheel_hover);
+                glm::vec4 nc = weapon_fx_color(wid, true);
+                if (!has) nc = {0.25f, 0.28f, 0.34f, 0.40f};
+                else if (sel) nc = {1.0f, 1.0f, 1.0f, 0.98f};
+                push_octahedron(node, sel ? 0.022f : 0.013f, t * (sel ? 7.0f : 2.5f) + a, nc);
+                float a_next = (i + 1) * kStep;
+                glm::vec3 node_next = center + (w_rt * std::cos(a_next) + w_up * std::sin(a_next)) * kRad;
+                push_beam(node, node_next, sel ? 0.004f : 0.002f, {0.20f, 0.85f, 1.0f, 0.45f});
+            }
+        }
+    }
+
+    // 5. Diegetic 3D Floating Damage Numbers & Rank-Up Popups (7-segment neon vector digits)
+    if (opts.damage_popups) {
+        // 7-segment bitmask per digit 0..9: bit0=top, 1=tr, 2=br, 3=bot, 4=bl, 5=tl, 6=mid
+        static constexpr uint8_t kSegs[10] = {
+            0x3Fu, 0x06u, 0x5Bu, 0x4Fu, 0x66u, 0x6Du, 0x7Du, 0x07u, 0x7Fu, 0x6Fu
+        };
+        const uint64_t now = sim.tick_count();
+        glm::vec3 cam_r = glm::normalize(glm::cross(opts.cam_forward_m, glm::vec3(0.0f, 1.0f, 0.0f)));
+        if (!std::isfinite(cam_r.x)) cam_r = {1.0f, 0.0f, 0.0f};
+        const glm::vec3 cam_u(0.0f, 1.0f, 0.0f);
+
+        for (const auto& dp : sim.combat().damage_popups()) {
+            if (!dp.active || now >= dp.expire_tick) continue;
+            float dur = static_cast<float>(std::max<uint64_t>(1, dp.expire_tick - dp.spawn_tick));
+            float frac = std::clamp(static_cast<float>(now - dp.spawn_tick) / dur, 0.0f, 1.0f);
+            float alpha_p = (frac < 0.7f) ? 0.96f : (1.0f - (frac - 0.7f) / 0.3f) * 0.96f;
+
+            glm::vec3 base_m = world_to_vk(dp.wx, dp.wy, dp.wz + frac * 6.5f);
+            glm::vec4 col = dp.is_rank_up ? glm::vec4(1.0f, 0.90f, 0.20f, alpha_p)
+                          : (dp.is_crit ? glm::vec4(1.0f, 0.32f, 0.18f, alpha_p)
+                                        : glm::vec4(0.32f, 0.96f, 1.0f, alpha_p));
+
+            if (dp.is_rank_up) {
+                // Golden ascending chevron crown for Rank Promotion!
+                float s = 0.55f;
+                push_beam(base_m - cam_r * s + cam_u * 0.4f, base_m + cam_u * 0.95f, 0.045f, col);
+                push_beam(base_m + cam_r * s + cam_u * 0.4f, base_m + cam_u * 0.95f, 0.045f, col);
+            }
+
+            int val = std::clamp(dp.amount, 0, 999);
+            int digits[3];
+            int nd = 0;
+            if (val == 0) digits[nd++] = 0;
+            else {
+                int tmp = val;
+                while (tmp > 0 && nd < 3) { digits[nd++] = tmp % 10; tmp /= 10; }
+            }
+            float dw = dp.is_crit ? 0.24f : 0.18f;
+            float dh = dp.is_crit ? 0.38f : 0.28f;
+            float spacing = dw * 1.45f;
+            float start_x = -0.5f * static_cast<float>(nd - 1) * spacing;
+            for (int di = 0; di < nd; ++di) {
+                int d = digits[nd - 1 - di];
+                uint8_t mask = kSegs[d];
+                glm::vec3 o = base_m + cam_r * (start_x + di * spacing);
+                glm::vec3 tl = o - cam_r * (dw * 0.5f) + cam_u * (dh * 0.5f);
+                glm::vec3 tr = o + cam_r * (dw * 0.5f) + cam_u * (dh * 0.5f);
+                glm::vec3 ml = o - cam_r * (dw * 0.5f);
+                glm::vec3 mr = o + cam_r * (dw * 0.5f);
+                glm::vec3 bl = o - cam_r * (dw * 0.5f) - cam_u * (dh * 0.5f);
+                glm::vec3 br = o + cam_r * (dw * 0.5f) - cam_u * (dh * 0.5f);
+                float th = dp.is_crit ? 0.032f : 0.024f;
+                if (mask & 0x01u) push_beam(tl, tr, th, col);
+                if (mask & 0x02u) push_beam(tr, mr, th, col);
+                if (mask & 0x04u) push_beam(mr, br, th, col);
+                if (mask & 0x08u) push_beam(bl, br, th, col);
+                if (mask & 0x10u) push_beam(ml, bl, th, col);
+                if (mask & 0x20u) push_beam(tl, ml, th, col);
+                if (mask & 0x40u) push_beam(ml, mr, th, col);
+            }
         }
     }
 
@@ -940,12 +1554,17 @@ void VkWorldRenderer::prepare_frame(const WorldB3D& world,
                                     const FloorAssets& floor,
                                     const WorldSim& sim,
                                     float alpha,
-                                    const glm::vec3& /*eye_pos_m*/,
+                                    const glm::vec3& eye_pos_m,
                                     const glm::vec3& cam_right_horiz,
-                                    const VrHandVisual* vr_hands) {
+                                    const VrHandVisual* vr_hands,
+                                    const WorldRenderOptions* opts_ptr) {
+    WorldRenderOptions default_opts{};
+    const WorldRenderOptions& opts = opts_ptr ? *opts_ptr : default_opts;
+    use_crisp_textures_ = opts.crisp_textures;
     float px = sim.interp_x(alpha);
     float py = sim.interp_y(alpha);
     double t_sec = sim.sim_time_sec();
+    last_time_sec_ = static_cast<float>(t_sec);
     int lake_phase = sim.lake_phase();
 
     // 1. Rebuild 35x35 floor tile patch around player
@@ -974,12 +1593,13 @@ void VkWorldRenderer::prepare_frame(const WorldB3D& world,
             glm::vec3 p1 = world_to_vk(x1, y0, 0.0f);
             glm::vec3 p2 = world_to_vk(x1, y1, 0.0f);
             glm::vec3 p3 = world_to_vk(x0, y1, 0.0f);
+            float floor_tag = (!override_floor_rect_.valid && tile == 9) ? 0.25f : 0.0f;
 
             uint32_t base = static_cast<uint32_t>(floor_verts_cpu_.size());
-            floor_verts_cpu_.push_back({{p0.x, p0.y, p0.z}, {r.u0, r.v0}, 1.0f, 0.0f});
-            floor_verts_cpu_.push_back({{p1.x, p1.y, p1.z}, {r.u1, r.v0}, 1.0f, 0.0f});
-            floor_verts_cpu_.push_back({{p2.x, p2.y, p2.z}, {r.u1, r.v1}, 1.0f, 0.0f});
-            floor_verts_cpu_.push_back({{p3.x, p3.y, p3.z}, {r.u0, r.v1}, 1.0f, 0.0f});
+            floor_verts_cpu_.push_back({{p0.x, p0.y, p0.z}, {r.u0, r.v0}, 1.0f, floor_tag});
+            floor_verts_cpu_.push_back({{p1.x, p1.y, p1.z}, {r.u1, r.v0}, 1.0f, floor_tag});
+            floor_verts_cpu_.push_back({{p2.x, p2.y, p2.z}, {r.u1, r.v1}, 1.0f, floor_tag});
+            floor_verts_cpu_.push_back({{p3.x, p3.y, p3.z}, {r.u0, r.v1}, 1.0f, floor_tag});
             floor_inds_cpu_.push_back(base + 0);
             floor_inds_cpu_.push_back(base + 1);
             floor_inds_cpu_.push_back(base + 2);
@@ -1019,10 +1639,10 @@ void VkWorldRenderer::prepare_frame(const WorldB3D& world,
             glm::vec3 tl = world_to_vk(wx0, wy0, kSkyTopZ);
 
             uint32_t base = static_cast<uint32_t>(floor_verts_cpu_.size());
-            floor_verts_cpu_.push_back({{tl.x, tl.y, tl.z}, {u0, sky_r.v0}, 0.85f, 1.0f});
-            floor_verts_cpu_.push_back({{tr.x, tr.y, tr.z}, {u1, sky_r.v0}, 0.85f, 1.0f});
-            floor_verts_cpu_.push_back({{br.x, br.y, br.z}, {u1, sky_r.v1}, 0.85f, 1.0f});
-            floor_verts_cpu_.push_back({{bl.x, bl.y, bl.z}, {u0, sky_r.v1}, 0.85f, 1.0f});
+            floor_verts_cpu_.push_back({{tl.x, tl.y, tl.z}, {u0, sky_r.v0}, 0.85f, 0.50f});
+            floor_verts_cpu_.push_back({{tr.x, tr.y, tr.z}, {u1, sky_r.v0}, 0.85f, 0.50f});
+            floor_verts_cpu_.push_back({{br.x, br.y, br.z}, {u1, sky_r.v1}, 0.85f, 0.50f});
+            floor_verts_cpu_.push_back({{bl.x, bl.y, bl.z}, {u0, sky_r.v1}, 0.85f, 0.50f});
             floor_inds_cpu_.push_back(base + 0);
             floor_inds_cpu_.push_back(base + 1);
             floor_inds_cpu_.push_back(base + 2);
@@ -1214,8 +1834,11 @@ void VkWorldRenderer::prepare_frame(const WorldB3D& world,
         std::memcpy(sprite_ib_.mapped, sprite_inds_cpu_.data(), sprite_inds_cpu_.size() * sizeof(uint32_t));
     }
 
-    // 3. Build 3D FX geometry (bolts, beams, explosions, Huffmans, weapon pickups, VR cyber-arm & laser)
-    build_fx_geometry(sim, alpha, vr_hands);
+    // 3. Update dynamic Lighting UBO (16 point lights, flashlight cone, mood, contact shadows)
+    build_lighting_ubo(world, sim, alpha, eye_pos_m, vr_hands, opts);
+
+    // 4. Build 3D FX geometry (bolts, beams, explosions, weather, ripples, Huffmans, VR cyber-arm & smart laser)
+    build_fx_geometry(world, floor, sim, alpha, vr_hands, opts);
 }
 
 void VkWorldRenderer::record_draw(VkCommandBuffer cb,
@@ -1239,18 +1862,21 @@ void VkWorldRenderer::record_draw(VkCommandBuffer cb,
 
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
 
+    VkDescriptorSet wf_ds = use_crisp_textures_ ? wall_floor_tex_.desc_set_nearest : wall_floor_tex_.desc_set_linear;
+    VkDescriptorSet sp_ds = use_crisp_textures_ ? sprite_tex_.desc_set_nearest : sprite_tex_.desc_set_linear;
+
     PushConstants pc{};
     pc.view_proj = view_proj;
     pc.eye_pos_fog_end = {eye_pos_m.x, eye_pos_m.y, eye_pos_m.z, sim.draw_distance() * WorldSim::kWorldToMeters};
     pc.fog_color_start = {0.02f, 0.03f, 0.07f, 130.0f * WorldSim::kWorldToMeters};
-    pc.flags = {0.0f, 0.35f + 0.65f * (static_cast<float>(sim.city_power_level()) / 7.0f), 0.0f, 0.0f};
+    pc.flags = {0.0f, 0.35f + 0.65f * (static_cast<float>(sim.city_power_level()) / 7.0f), last_time_sec_, 0.0f};
 
     VkDeviceSize zero_off = 0;
 
-    // Pass 1: Static City Walls
+    // Pass 1: Static City Walls (pass_kind = 0.0 -> ground contact AO enabled)
     if (wall_index_count_ > 0 && wall_vb_.buffer != VK_NULL_HANDLE && wall_ib_.buffer != VK_NULL_HANDLE) {
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_,
-                                0, 1, &wall_floor_tex_.desc_set, 0, nullptr);
+                                0, 1, &wf_ds, 0, nullptr);
         vkCmdPushConstants(cb, pipeline_layout_,
                            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, sizeof(pc), &pc);
@@ -1259,15 +1885,14 @@ void VkWorldRenderer::record_draw(VkCommandBuffer cb,
         vkCmdDrawIndexed(cb, wall_index_count_, 1, 0, 0, 0);
     }
 
-    // Pass 2: Dynamic Floor Patch + Animated Lake + 360-deg VR Cloud Dome
+    // Pass 2: Dynamic Floor Patch + Animated Lake + 360-deg VR Cloud Dome (pass_kind = 1.0 -> blob shadows)
     if (floor_index_count_ > 0 && floor_vb_.buffer != VK_NULL_HANDLE && floor_ib_.buffer != VK_NULL_HANDLE) {
-        if (wall_index_count_ == 0) {
-            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_,
-                                    0, 1, &wall_floor_tex_.desc_set, 0, nullptr);
-            vkCmdPushConstants(cb, pipeline_layout_,
-                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                               0, sizeof(pc), &pc);
-        }
+        pc.flags.w = 1.0f;
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_,
+                                0, 1, &wf_ds, 0, nullptr);
+        vkCmdPushConstants(cb, pipeline_layout_,
+                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                           0, sizeof(pc), &pc);
         vkCmdBindVertexBuffers(cb, 0, 1, &floor_vb_.buffer, &zero_off);
         vkCmdBindIndexBuffer(cb, floor_ib_.buffer, 0, VK_INDEX_TYPE_UINT32);
         vkCmdDrawIndexed(cb, floor_index_count_, 1, 0, 0, 0);
@@ -1275,6 +1900,7 @@ void VkWorldRenderer::record_draw(VkCommandBuffer cb,
         // Pass 2b: Alpha-cutout Boss Arena Signature Props (same atlas & buffers)
         if (arena_prop_index_count_ > 0) {
             pc.flags.x = 0.5f;
+            pc.flags.w = 2.0f;
             vkCmdPushConstants(cb, pipeline_layout_,
                                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                                0, sizeof(pc), &pc);
@@ -1282,11 +1908,12 @@ void VkWorldRenderer::record_draw(VkCommandBuffer cb,
         }
     }
 
-    // Pass 3: Billboards — Props, Procedural Trees, Item Spawns, Living Movers
+    // Pass 3: Billboards — Props, Procedural Trees, Item Spawns, Living Movers (pass_kind = 2.0)
     if (sprite_index_count_ > 0) {
         pc.flags.x = 0.5f;
+        pc.flags.w = 2.0f;
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_,
-                                0, 1, &sprite_tex_.desc_set, 0, nullptr);
+                                0, 1, &sp_ds, 0, nullptr);
         vkCmdPushConstants(cb, pipeline_layout_,
                            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, sizeof(pc), &pc);
@@ -1295,7 +1922,7 @@ void VkWorldRenderer::record_draw(VkCommandBuffer cb,
         vkCmdDrawIndexed(cb, sprite_index_count_, 1, 0, 0, 0);
     }
 
-    // Pass 4: Alpha-blended 3D FX (bolts, beams, explosions, Huffmans, weapon pickups, VR cyber-arm & laser)
+    // Pass 4: Alpha-blended 3D FX (bolts, beams, explosions, weather, ripples, Huffmans, VR cyber-arm & laser)
     if (fx_index_count_ > 0 && fx_pipeline_ != VK_NULL_HANDLE) {
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, fx_pipeline_);
         FxPushConstants fpc{view_proj};
@@ -1317,20 +1944,23 @@ void VkWorldRenderer::shutdown(VkContext& vk) {
     destroy_buffer(vk, sprite_ib_);
     destroy_buffer(vk, fx_vb_);
     destroy_buffer(vk, fx_ib_);
+    destroy_buffer(vk, lighting_ubo_);
     destroy_texture(vk, wall_floor_tex_);
     destroy_texture(vk, sprite_tex_);
     if (fx_pipeline_ != VK_NULL_HANDLE) vkDestroyPipeline(vk.device(), fx_pipeline_, nullptr);
     if (fx_pipeline_layout_ != VK_NULL_HANDLE) vkDestroyPipelineLayout(vk.device(), fx_pipeline_layout_, nullptr);
     if (pipeline_ != VK_NULL_HANDLE) vkDestroyPipeline(vk.device(), pipeline_, nullptr);
     if (pipeline_layout_ != VK_NULL_HANDLE) vkDestroyPipelineLayout(vk.device(), pipeline_layout_, nullptr);
-    if (sampler_ != VK_NULL_HANDLE) vkDestroySampler(vk.device(), sampler_, nullptr);
+    if (sampler_linear_ != VK_NULL_HANDLE) vkDestroySampler(vk.device(), sampler_linear_, nullptr);
+    if (sampler_nearest_ != VK_NULL_HANDLE) vkDestroySampler(vk.device(), sampler_nearest_, nullptr);
     if (desc_pool_ != VK_NULL_HANDLE) vkDestroyDescriptorPool(vk.device(), desc_pool_, nullptr);
     if (desc_layout_ != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(vk.device(), desc_layout_, nullptr);
     fx_pipeline_ = VK_NULL_HANDLE;
     fx_pipeline_layout_ = VK_NULL_HANDLE;
     pipeline_ = VK_NULL_HANDLE;
     pipeline_layout_ = VK_NULL_HANDLE;
-    sampler_ = VK_NULL_HANDLE;
+    sampler_linear_ = VK_NULL_HANDLE;
+    sampler_nearest_ = VK_NULL_HANDLE;
     desc_pool_ = VK_NULL_HANDLE;
     desc_layout_ = VK_NULL_HANDLE;
 }

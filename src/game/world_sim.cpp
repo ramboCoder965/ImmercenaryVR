@@ -530,9 +530,15 @@ void WorldSim::step_tick(const PlayerInput& input, const FloorAssets& floor, Rad
     prev_y_ = y_;
     prev_eye_z_ = eye_z_;
 
-    // Weapon selection & cycling
+    // Weapon selection, radial wheel equip & cycling
     if (input.select_slot >= 0 && input.select_slot <= 2) {
         set_active_weapon_slot(input.select_slot);
+    }
+    if (input.equip_weapon_id >= 0 && input.equip_weapon_id <= 13) {
+        int wid = input.equip_weapon_id;
+        if (wid == WPN_STANDARD || wid == WPN_DEFAULT13 || infinite_ammo_ || save_.have_ammo(wid) > 0) {
+            save_.set_slot_weapon(active_slot_, wid == WPN_STANDARD ? WPN_DEFAULT13 : wid);
+        }
     }
     if (input.cycle_weapon_next) {
         cycle_active_weapon(1);
@@ -546,6 +552,9 @@ void WorldSim::step_tick(const PlayerInput& input, const FloorAssets& floor, Rad
     const float in_right = std::clamp(finite_or(input.move_right), -1.5f, 1.5f);
     const float in_snap = finite_or(input.snap_yaw_deg);
     const float in_turn = finite_or(input.turn_yaw);
+    hmd_lean_wx_ = std::clamp(finite_or(input.hmd_lean_wx), -12.0f, 12.0f);
+    hmd_lean_wy_ = std::clamp(finite_or(input.hmd_lean_wy), -12.0f, 12.0f);
+    hmd_ducking_ = input.hmd_ducking;
 
     // Yaw turning (continuous + snap)
     if (std::abs(in_snap) > 1e-4f) {

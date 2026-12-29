@@ -252,13 +252,13 @@ int main() {
         app.shell().set_high_refresh_120hz(false);
         CHECK(!app.shell().high_refresh_120hz(), "120Hz mode starts off");
         app.shell().set_mode(im::ShellMode::TitleMenu);
-        app.shell().set_menu_cursor(6);
+        app.shell().set_menu_cursor(7);
         im::FrontendInput fe{};
         fe.confirm = true;
         app.update(im::WorldSim::kTickDt, {}, fe);
-        CHECK(app.shell().high_refresh_120hz(), "Title Menu cursor 6 toggles 120Hz mode ON");
+        CHECK(app.shell().high_refresh_120hz(), "Title Menu cursor 7 toggles 120Hz mode ON");
         app.update(im::WorldSim::kTickDt, {}, fe);
-        CHECK(!app.shell().high_refresh_120hz(), "Title Menu cursor 6 toggles 120Hz mode OFF");
+        CHECK(!app.shell().high_refresh_120hz(), "Title Menu cursor 7 toggles 120Hz mode OFF");
         app.shell().set_mode(im::ShellMode::Overworld);
 
         CHECK(app.floor().long_cloud.w > 0 && app.floor().long_cloud.h > 0, "LongCloud.cel decoded");
@@ -292,6 +292,13 @@ int main() {
         s1.haptics_enabled = false;
         s1.seated_height_offset_m = 0.25f;
         s1.master_volume = 0.5f;
+        s1.language_mode = 2;  // Japanese
+        s1.visual_style = im::VisualStyle::Retro3DO;
+        s1.dynamic_lighting = false;
+        s1.wrist_flashlight = false;
+        s1.ambient_particles = false;
+        s1.crisp_textures = true;
+        s1.procedural_world_audio = false;
         s1.authentic_momentum = true;
         CHECK(s1.save_to_file(cfg_path), "atomic settings.ini save");
         CHECK(!std::filesystem::exists(tmp_dir / "settings.ini.tmp"), "no lingering settings .tmp file");
@@ -302,6 +309,10 @@ int main() {
               "settings.ini roundtrip VR comfort flags");
         CHECK(!s2.comfort_vignette && !s2.haptics_enabled && s2.authentic_momentum,
               "settings.ini roundtrip vignette/haptics/momentum");
+        CHECK(s2.language_mode == 2 && s2.visual_style == im::VisualStyle::Retro3DO &&
+              !s2.dynamic_lighting && !s2.wrist_flashlight && !s2.ambient_particles &&
+              s2.crisp_textures && !s2.procedural_world_audio,
+              "settings.ini roundtrip Japanese + visual/audio enhancements");
         CHECK(std::abs(s2.seated_height_offset_m - 0.25f) < 1e-4f && std::abs(s2.master_volume - 0.5f) < 1e-4f,
               "settings.ini roundtrip floats");
 
@@ -317,14 +328,14 @@ int main() {
         CHECK(s3.snap_turn_deg == 30 && s3.seated_height_offset_m <= 0.8f,
               "corrupt snap angle & height clamped/sanitized");
 
-        // SettingsMenu UI cycling all rows
+        // SettingsMenu UI cycling all rows (now at cursor 6)
         app.shell().set_save_dir(tmp_dir);
         app.shell().set_mode(im::ShellMode::TitleMenu);
-        app.shell().set_menu_cursor(5);  // SETTINGS / VR...
+        app.shell().set_menu_cursor(6);  // SETTINGS / VR...
         im::FrontendInput fe{};
         fe.confirm = true;
         app.update(im::WorldSim::kTickDt, {}, fe);
-        CHECK(app.shell().mode() == im::ShellMode::SettingsMenu, "TitleMenu cursor 5 opens SettingsMenu");
+        CHECK(app.shell().mode() == im::ShellMode::SettingsMenu, "TitleMenu cursor 6 opens SettingsMenu");
         for (int row = 0; row < im::UserSettings::kRowCount; ++row) {
             app.shell().set_menu_cursor(row);
             CHECK(!app.shell().settings().format_row(row).empty(), "SettingsMenu row label non-empty");
@@ -334,6 +345,71 @@ int main() {
         fe.back = true;
         app.update(im::WorldSim::kTickDt, {}, fe);
         CHECK(app.shell().mode() == im::ShellMode::TitleMenu, "SettingsMenu back returns to TitleMenu");
+
+        // 2f. Japanese UTF-8 localization & glyph rendering + Boss Rush + Procedural World Audio
+        {
+            auto& loc = im::Localization::instance();
+            loc.set_language(im::Language::Japanese);
+            std::string jp_title = loc.resolve("menu.boss_rush", "BOSS RUSH / ARENA...");
+            CHECK(!jp_title.empty() && jp_title != "BOSS RUSH / ARENA...", "Japanese UI translation active");
+
+            std::vector<uint8_t> fb(256 * 32 * 4, 0);
+            app.hud().fonts().menu.draw_text(fb.data(), 256, 32, 4, 4, jp_title.c_str(),
+                                             255, 255, 255, 255);
+            int lit_px = 0;
+            for (size_t p = 3; p < fb.size(); p += 4) {
+                if (fb[p] > 0) ++lit_px;
+            }
+            CHECK(lit_px > 20, "UTF-8 Japanese glyph bitmap renders visible pixels");
+            loc.set_language(im::Language::English);
+
+            // Boss Rush menu & forced Perfect One form launch
+            app.shell().set_mode(im::ShellMode::TitleMenu);
+            app.shell().set_menu_cursor(5);
+            im::FrontendInput br_in{};
+            br_in.confirm = true;
+            app.update(im::WorldSim::kTickDt, {}, br_in);
+            CHECK(app.shell().mode() == im::ShellMode::BossRushMenu, "TitleMenu cursor 5 opens BossRushMenu");
+            CHECK(app.start_boss_rush_entry(0), "Boss Rush launches Medusa arena");
+            CHECK(app.shell().mode() == im::ShellMode::BossEncounter, "Boss Rush enters BossEncounter");
+            CHECK(app.start_boss_rush_entry(11), "Boss Rush launches Perfect One (Robot)");
+            CHECK(app.shell().mode() == im::ShellMode::FinalEncounter &&
+                  app.final_encounter().form_cid() == im::FinalEncounter::kCidRobot,
+                  "Boss Rush forces Perfect One Robot form");
+
+            // Procedural footsteps, lake splash, & 3D binaural + arena reverb mixer check
+            app.audio().set_master_volume(1.0f);
+            app.audio().set_binaural_3d_enabled(true);
+            app.audio().set_reverb_environment(true);
+            app.audio().set_listener_pose(0.0f, -200.0f, 10.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f);
+            app.audio().play_sfx_3d(im::SFX_EXPLOSION, 30.0f, -180.0f, 12.0f, 0.0f, -200.0f, 10.0f, 90.0f, 0.9f);
+            app.audio().play_footstep(false, true);
+            app.audio().play_footstep(true, false);
+            app.audio().set_world_ambience(0.5f, true);
+            int16_t pcm[1024 * 2]{};
+            app.audio().mix_stereo_i16(pcm, 1024);
+            int non_zero = 0;
+            for (int16_t s : pcm) if (s != 0) ++non_zero;
+            CHECK(non_zero > 400, "3D binaural + reverb + procedural audio mix non-zero PCM");
+            app.audio().set_world_ambience(0.0f, false);
+
+            // Boss Intro Title Card & HUD extra state check
+            auto hex = app.build_hud_extra();
+            CHECK(hex.boss_intro_cid == im::FinalEncounter::kCidRobot && hex.boss_intro_timer > 3.0f,
+                  "Boss Intro Title Card active after launching Perfect One");
+            CHECK(std::strlen(loc.boss_subtitle(6)) > 0 && std::strlen(loc.boss_subtitle(18)) > 0,
+                  "Boss subtitles populated");
+
+            // Practice modifiers (God Mode / Infinite Ammo) & 6DoF roomscale ducking input
+            app.sim().set_practice_modifiers(true, true);
+            im::PlayerInput duck_in{};
+            duck_in.hmd_ducking = true;
+            duck_in.hmd_lean_wx = 3.0f;
+            app.sim().step_tick(duck_in, app.floor(), app.radar());
+            CHECK(app.sim().is_ducking() && std::abs(app.sim().hmd_lean_wx() - 3.0f) < 1e-3f,
+                  "6DoF roomscale duck/lean dodge state tracked in WorldSim");
+            app.sim().set_practice_modifiers(false, false);
+        }
         app.shell().set_mode(im::ShellMode::Overworld);
 
         // Haptic feedback pulse generation on weapon fire & consumption

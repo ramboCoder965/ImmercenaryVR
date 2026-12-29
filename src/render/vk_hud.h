@@ -15,6 +15,18 @@
 
 namespace im {
 
+// Optional extra overlays for VkHud (Boss Intro Title Card & In-Game Performance HUD).
+struct HudExtraState {
+    int boss_intro_cid = -1;
+    float boss_intro_timer = 0.0f;  // 0..3.6s (0 = inactive)
+    bool show_perf_hud = false;
+    float fps = 0.0f;
+    float frame_ms = 0.0f;
+    int active_lights = 0;
+    int visual_style = 0;
+    bool binaural_3d = true;
+};
+
 // Native 3DO-authentic HUD & Diegetic VR Wrist Display renderer.
 // Composites D/O/A bars, rank/tier, 3 weapon slots (with decoded AllWeaponIcons CELs),
 // rotating Near+Far radar (NearHUD.Maps + FarHUD.Maps), warning banners, and Pause Menu
@@ -32,7 +44,7 @@ public:
 
     // Redraw the 320x240 HUD canvas from live sim/radar state and upload to GPU texture.
     void update_and_upload(VkContext& vk, const WorldSim& sim, const RadarMaps& radar,
-                           float alpha, bool vr_mode);
+                           float alpha, bool vr_mode, const HudExtraState* extra = nullptr);
 
     // Record 2D screen-space HUD draw (Desktop flatscreen, depth test OFF).
     void record_draw_2d(VkCommandBuffer cb, VkExtent2D extent) const;
@@ -67,7 +79,10 @@ private:
 
     bool create_pipelines(VkContext& vk);
     bool create_texture_and_buffers(VkContext& vk);
-    void render_canvas(const WorldSim& sim, const RadarMaps& radar, float alpha, bool vr_mode);
+    void render_canvas(const WorldSim& sim, const RadarMaps& radar, float alpha, bool vr_mode,
+                       const HudExtraState* extra);
+    void draw_boss_intro_card(int boss_cid, float timer_sec);
+    void draw_perf_overlay(const HudExtraState& extra);
 
     // Software canvas drawing primitives
     void clear_canvas(uint8_t r, uint8_t g, uint8_t b, uint8_t a);
@@ -110,6 +125,7 @@ private:
     VkBuffer fx_quad_vb_ = VK_NULL_HANDLE;
     VkDeviceMemory fx_quad_vb_mem_ = VK_NULL_HANDLE;
     void* fx_quad_mapped_ = nullptr;
+    bool boss_intro_active_ = false;
     bool gpu_ready_ = false;
 };
 

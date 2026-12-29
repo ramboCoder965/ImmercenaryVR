@@ -2,6 +2,7 @@
 
 #include "assets/b3d_loader.h"
 #include "assets/cel_assets.h"
+#include "core/settings.h"
 #include "game/world_sim.h"
 #include "render/texture_atlas.h"
 #include "render/vk_context.h"
@@ -39,7 +40,25 @@ struct GpuTexture {
     VkImage image = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     VkImageView view = VK_NULL_HANDLE;
-    VkDescriptorSet desc_set = VK_NULL_HANDLE;
+    VkDescriptorSet desc_set_linear = VK_NULL_HANDLE;
+    VkDescriptorSet desc_set_nearest = VK_NULL_HANDLE;
+};
+
+// Toggleable visual, lighting, and VR weapon polish options passed per frame.
+struct WorldRenderOptions {
+    VisualStyle visual_style = VisualStyle::Enhanced;
+    bool dynamic_lighting = true;
+    bool wrist_flashlight = true;
+    bool ambient_particles = true;
+    bool crisp_textures = false;
+    int sky_time_mode = 0;          // 0=Auto, 1=Cyber-Midnight, 2=Neon Dusk, 3=Electric Dawn
+    bool damage_popups = true;      // 3D floating damage numbers & Rank-Up popups
+    bool weapon_wheel_open = false; // Physical 3D radial weapon wheel open
+    int weapon_wheel_hover = -1;    // 0..7 highlighted wedge index
+    int active_boss_cid = -1;       // 6..14 = Lieutenant boss arena, 16..18 = Perfect One, -1 = overworld
+    float muzzle_flash_01 = 0.0f;   // 0..1 decays after weapon fire
+    float recoil_01 = 0.0f;         // 0..1 visual cyber-arm kickback
+    glm::vec3 cam_forward_m{0.0f, 0.0f, -1.0f};
 };
 
 // Optional 6DoF VR hand poses in Vulkan world meters (x=East, y=Up, z=South).
@@ -83,14 +102,15 @@ public:
 
     void shutdown(VkContext& vk);
 
-    // Build dynamic floor, sprite & 3D FX vertex buffers once per rendered frame (before drawing left/right eyes).
+    // Build dynamic floor, sprite & 3D FX vertex buffers + Lighting UBO once per rendered frame.
     void prepare_frame(const WorldB3D& world,
                        const FloorAssets& floor,
                        const WorldSim& sim,
                        float alpha,
                        const glm::vec3& eye_pos_m,
                        const glm::vec3& cam_right_horiz,
-                       const VrHandVisual* vr_hands = nullptr);
+                       const VrHandVisual* vr_hands = nullptr,
+                       const WorldRenderOptions* opts = nullptr);
 
     // Record 3D draw commands into an active render pass (works for both desktop & each XR eye).
     void record_draw(VkCommandBuffer cb,
@@ -115,6 +135,9 @@ public:
         return {d.x, -d.z, d.y};
     }
 
+    int last_light_count() const { return last_light_count_; }
+    int last_shadow_count() const { return last_shadow_count_; }
+
 private:
     bool create_pipeline(VkContext& vk);
     bool create_fx_pipeline(VkContext& vk);
@@ -130,16 +153,27 @@ private:
                                      const std::vector<RgbaImage>* arena_prop_frames = nullptr);
     void build_static_walls(VkContext& vk, const WorldB3D& world, const WorldCelBank& bank,
                             const FloorAssets& floor, const OverworldSprites& sprites);
-    void build_fx_geometry(const WorldSim& sim, float alpha, const VrHandVisual* vr_hands);
+    void build_lighting_ubo(const WorldB3D& world, const WorldSim& sim, float alpha,
+                            const glm::vec3& eye_pos_m, const VrHandVisual* vr_hands,
+                            const WorldRenderOptions& opts);
+    void build_fx_geometry(const WorldB3D& world, const FloorAssets& floor, const WorldSim& sim, float alpha,
+                           const VrHandVisual* vr_hands, const WorldRenderOptions& opts);
 
     VkDescriptorSetLayout desc_layout_ = VK_NULL_HANDLE;
     VkDescriptorPool desc_pool_ = VK_NULL_HANDLE;
-    VkSampler sampler_ = VK_NULL_HANDLE;
+    VkSampler sampler_linear_ = VK_NULL_HANDLE;
+    VkSampler sampler_nearest_ = VK_NULL_HANDLE;
     VkPipelineLayout pipeline_layout_ = VK_NULL_HANDLE;
     VkPipeline pipeline_ = VK_NULL_HANDLE;
 
     VkPipelineLayout fx_pipeline_layout_ = VK_NULL_HANDLE;
     VkPipeline fx_pipeline_ = VK_NULL_HANDLE;
+
+    GpuBuffer lighting_ubo_{};
+    bool use_crisp_textures_ = false;
+    float last_time_sec_ = 0.0f;
+    int last_light_count_ = 0;
+    int last_shadow_count_ = 0;
 
     GpuTexture wall_floor_tex_{};
     GpuTexture sprite_tex_{};

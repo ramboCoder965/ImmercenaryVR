@@ -54,6 +54,17 @@ struct HapticPulse {
     float frequency_hz = 0.0f;   // 0 = XR_FREQUENCY_UNSPECIFIED
 };
 
+// Diegetic 3D floating damage number / Rank-Up popup in Immercenary world coordinates.
+struct DamagePopup {
+    bool active = false;
+    float wx = 0.0f, wy = 0.0f, wz = 8.0f;
+    int amount = 0;
+    bool is_crit = false;
+    bool is_rank_up = false;
+    uint64_t spawn_tick = 0;
+    uint64_t expire_tick = 0;
+};
+
 // Native C++20 port of `p`'s overworld combat, 64-slot projectile pool (0x08a1ec),
 // all 12 ammo algorithms (FireShot 0x0295fc, fn_029574, fn_044e98, fn_045e90, fn_046114),
 // ResolveHit (0x00bff0), CrashMover (0x00b4d8), Huffman (0x00cb58), PickUpWeapon (0x043d0c),
@@ -61,6 +72,7 @@ struct HapticPulse {
 class CombatSystem {
 public:
     static constexpr size_t kMaxProjectiles = 64;
+    static constexpr size_t kMaxDamagePopups = 24;
     static constexpr int kDefaultFireCooldownTicks = 10;
     static constexpr uint64_t kChaffDurationTicks = 600;   // 0x960 audio ticks @ 240Hz = 10 sec
     static constexpr uint64_t kStunDurationTicks = 600;    // 10 sec
@@ -86,13 +98,20 @@ public:
                      uint64_t duration_ticks = 180);
 
     const std::array<Projectile, kMaxProjectiles>& projectiles() const { return projectiles_; }
+    const std::array<DamagePopup, kMaxDamagePopups>& damage_popups() const { return damage_popups_; }
     const HudBanner* active_banner(uint64_t now_tick) const;
 
     bool is_chaff_active(uint64_t now_tick) const { return now_tick < chaff_until_tick_; }
     float nuke_flash_alpha() const { return static_cast<float>(nuke_flash_ticks_) / 24.0f; }
     float damage_flash_alpha() const { return static_cast<float>(damage_flash_ticks_) / 18.0f; }
     float hit_marker_alpha() const { return static_cast<float>(hit_marker_ticks_) / 10.0f; }
+    float screen_shake_01() const { return static_cast<float>(screen_shake_ticks_) / 16.0f; }
+    float damage_dir_alpha() const { return static_cast<float>(damage_dir_ticks_) / 36.0f; }
+    float damage_src_x() const { return damage_src_x_; }
+    float damage_src_y() const { return damage_src_y_; }
     int fire_cooldown() const { return fire_cooldown_ticks_; }
+
+    void push_damage_popup(float wx, float wy, float wz, int amount, bool is_crit, bool is_rank_up, uint64_t now_tick);
 
     void push_haptic(bool dominant, bool off_hand, float amplitude, float duration_sec, float freq_hz = 0.0f);
     std::vector<HapticPulse> consume_haptics();
@@ -116,12 +135,18 @@ private:
     void step_enemy_shooting(WorldSim& sim, const RadarMaps& radar);
 
     std::array<Projectile, kMaxProjectiles> projectiles_{};
+    std::array<DamagePopup, kMaxDamagePopups> damage_popups_{};
+    size_t popup_write_idx_ = 0;
     HudBanner banner_{};
     uint64_t chaff_until_tick_ = 0;
     int fire_cooldown_ticks_ = 0;
     int nuke_flash_ticks_ = 0;
     int damage_flash_ticks_ = 0;
     int hit_marker_ticks_ = 0;
+    int screen_shake_ticks_ = 0;
+    int damage_dir_ticks_ = 0;
+    float damage_src_x_ = 0.0f;
+    float damage_src_y_ = 0.0f;
     std::vector<HapticPulse> pending_haptics_;
 };
 

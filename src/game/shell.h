@@ -20,7 +20,8 @@ enum class ShellMode : int {
     StatsScreen = 5,     // Post-jump Stats Page 1 & Page 2 (`StatsPage1.cel`, `StatsPage2.cel`)
     BossEncounter = 6,   // Active Lieutenant Boss Encounter (`RunEncounter` 0x03c9ac)
     FinalEncounter = 7,  // Final Encounter vs Perfect One (`p1e`)
-    SettingsMenu = 8,    // Persistent VR Comfort, Audio, Language & 120 FPS Settings
+    SettingsMenu = 8,    // Persistent VR Comfort, Visuals, Lighting, Audio, Language & 120 FPS Settings
+    BossRushMenu = 9,    // Optional Boss Rush / Arena Practice selector (all 9 Lieutenants + 3 P1E forms)
 };
 
 inline bool is_3d_gameplay_mode(ShellMode m) {

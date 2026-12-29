@@ -1,4 +1,5 @@
 #include "render/vk_hud.h"
+#include "core/localization.h"
 #include "core/log.h"
 #include "render/shaders_spv.h"
 
@@ -557,26 +558,30 @@ void VkHud::draw_pause_menu(const WorldSim& sim) {
 
     const ImmerFont& title_font = fonts_.led12.is_loaded() ? fonts_.led12 : fonts_.menu2;
     const ImmerFont& row_font = fonts_.message.is_loaded() ? fonts_.message : fonts_.mon8;
+    const auto& loc = Localization::instance();
 
-    title_font.draw_text(canvas_.data(), kHudW, kHudH, 118, 62, "PAUSED", 80, 240, 255);
+    title_font.draw_text(canvas_.data(), kHudW, kHudH, 118, 62,
+                         loc.resolve("pause.title", "PAUSED"), 80, 240, 255);
 
     const SaveState& save = sim.save();
-    static const char* kMsgLabels[4] = {
-        "GIVE ALL MESSAGES",
-        "INFORMATION ONLY",
-        "WARNINGS ONLY",
-        "GIVE NO MESSAGES",
-    };
+    const char* msg_label = nullptr;
+    switch (save.message_verbosity() & 3) {
+        case 0: msg_label = loc.resolve("pause.msg_all", "GIVE ALL MESSAGES"); break;
+        case 1: msg_label = loc.resolve("pause.msg_info", "INFORMATION ONLY"); break;
+        case 2: msg_label = loc.resolve("pause.msg_warn", "WARNINGS ONLY"); break;
+        default: msg_label = loc.resolve("pause.msg_none", "GIVE NO MESSAGES"); break;
+    }
 
-    char ammo_row[48];
-    std::snprintf(ammo_row, sizeof(ammo_row), "SELECT AMMO: %s",
-                  SaveState::weapon_name(sim.active_weapon_id()));
+    char ammo_row[72];
+    const char* wname = loc.weapon_name(sim.active_weapon_id(), SaveState::weapon_name(sim.active_weapon_id()));
+    std::snprintf(ammo_row, sizeof(ammo_row), loc.is_japanese() ? "武器選択: %s" : "SELECT AMMO: %s", wname);
 
     const char* rows[4] = {
         ammo_row,
-        kMsgLabels[save.message_verbosity() & 3],
-        save.music_on() ? "MUSIC ON" : "MUSIC OFF",
-        "RETURN TO LAB",
+        msg_label,
+        save.music_on() ? loc.resolve("pause.music_on", "MUSIC ON")
+                        : loc.resolve("pause.music_off", "MUSIC OFF"),
+        loc.resolve("pause.return_lab", "RETURN TO LAB"),
     };
 
     for (int i = 0; i < 4; ++i) {
@@ -591,7 +596,98 @@ void VkHud::draw_pause_menu(const WorldSim& sim) {
     }
 }
 
-void VkHud::render_canvas(const WorldSim& sim, const RadarMaps& radar, float alpha, bool vr_mode) {
+void VkHud::draw_boss_intro_card(int boss_cid, float timer_sec) {
+    if (boss_cid < 6 || timer_sec <= 0.0f) return;
+    constexpr float kTotal = 3.6f;
+    float elapsed = kTotal - std::clamp(timer_sec, 0.0f, kTotal);
+    float fade = 1.0f;
+    if (elapsed < 0.45f) fade = elapsed / 0.45f;
+    else if (timer_sec < 0.70f) fade = timer_sec / 0.70f;
+    fade = std::clamp(fade, 0.0f, 1.0f);
+    if (fade < 0.02f) return;
+
+    const auto& loc = Localization::instance();
+    const ImmerFont& f_title = fonts_.menu.is_loaded() ? fonts_.menu : fonts_.led12;
+    const ImmerFont& f_sub = fonts_.mon8.is_loaded() ? fonts_.mon8 : fonts_.mon6;
+
+    const int cw = 264;
+    const int ch = 58;
+    const int cx = (kHudW - cw) / 2;
+    const int cy = 66;
+    const uint8_t a_bg = static_cast<uint8_t>(215.0f * fade);
+    const uint8_t a_hi = static_cast<uint8_t>(255.0f * fade);
+    const uint8_t a_line = static_cast<uint8_t>(120.0f * fade);
+
+    const bool is_final = (boss_cid >= 16);
+    const uint8_t acc_r = is_final ? 255 : 255;
+    const uint8_t acc_g = is_final ? 200 : 55;
+    const uint8_t acc_b = is_final ? 65  : 190;
+
+    // Deep glassmorphic panel + subtle horizontal scanlines
+    fill_rect(cx, cy, cw, ch, 6, 10, 24, a_bg);
+    for (int y = cy + 2; y < cy + ch - 2; y += 3) {
+        fill_rect(cx + 2, y, cw - 4, 1, 18, 32, 58, static_cast<uint8_t>(a_line / 2));
+    }
+
+    // Top & bottom neon accent bars + glowing corner L-brackets
+    fill_rect(cx, cy, cw, 2, acc_r, acc_g, acc_b, a_hi);
+    fill_rect(cx, cy + ch - 2, cw, 2, 60, 235, 255, a_hi);
+    fill_rect(cx, cy, 2, 12, acc_r, acc_g, acc_b, a_hi);
+    fill_rect(cx + cw - 2, cy, 2, 12, acc_r, acc_g, acc_b, a_hi);
+    fill_rect(cx, cy + ch - 12, 2, 12, 60, 235, 255, a_hi);
+    fill_rect(cx + cw - 2, cy + ch - 12, 2, 12, 60, 235, 255, a_hi);
+
+    // Animated horizontal energy sweep bar
+    float sweep = std::clamp(elapsed / 0.55f, 0.0f, 1.0f);
+    int bar_w = static_cast<int>(static_cast<float>(cw - 36) * sweep);
+    fill_rect(cx + (cw - bar_w) / 2, cy + 37, bar_w, 1, 80, 240, 255, a_hi);
+
+    // Top header tag
+    const char* tag = is_final
+        ? (loc.is_japanese() ? "// 最終決戦 — パーフェクト1" : "// FINAL ENCOUNTER — PERFECT ONE")
+        : (loc.is_japanese() ? "// ボス戦突入 — 幹部テリトリー" : "// BOSS ENCOUNTER — LIEUTENANT");
+    int tag_w = f_sub.measure_text(tag);
+    f_sub.draw_text(canvas_.data(), kHudW, kHudH, cx + (cw - tag_w) / 2, cy + 6,
+                    tag, 90, 238, 255, a_hi);
+
+    // Centered Boss Name with crisp 1px drop shadow
+    static const char* kEnNames[19] = {
+        "GONER", "PICASSO", "TORK", "DRACO", "PHANTOM", "VEX",
+        "MEDUSA", "TESLA", "BALKAN", "SILVA", "FLY", "RIBERTO",
+        "CHAMELEON", "CHANCE", "LOKI", "RAVEN",
+        "PERFECT ONE (MALE)", "PERFECT ONE (FEMALE)", "PERFECT ONE (ROBOT)"
+    };
+    const char* fb = (boss_cid >= 0 && boss_cid < 19) ? kEnNames[boss_cid] : "BOSS";
+    const char* name = loc.character_name(boss_cid, fb);
+    int name_w = f_title.measure_text(name);
+    int nx = cx + (cw - name_w) / 2;
+    f_title.draw_text(canvas_.data(), kHudW, kHudH, nx + 1, cy + 20, name, 0, 0, 0, a_hi);
+    f_title.draw_text(canvas_.data(), kHudW, kHudH, nx, cy + 19, name, 255, 255, 255, a_hi);
+
+    // Localized Boss Subtitle
+    const char* sub = loc.boss_subtitle(boss_cid);
+    int sub_w = f_sub.measure_text(sub);
+    f_sub.draw_text(canvas_.data(), kHudW, kHudH, cx + (cw - sub_w) / 2, cy + 42,
+                    sub, 255, 215, 110, a_hi);
+}
+
+void VkHud::draw_perf_overlay(const HudExtraState& extra) {
+    if (!extra.show_perf_hud) return;
+    const ImmerFont& f = fonts_.mon6.is_loaded() ? fonts_.mon6 : fonts_.mon8;
+    static const char* kStyles[3] = {"ENH", "1995", "3DO"};
+    int vs = std::clamp(extra.visual_style, 0, 2);
+    char buf[96];
+    std::snprintf(buf, sizeof(buf), "FPS:%3.0f  %.1fms  L:%d  %s  %s",
+                  extra.fps, extra.frame_ms, extra.active_lights,
+                  kStyles[vs], extra.binaural_3d ? "3D" : "ST");
+    int w = std::min(kHudW - 12, f.measure_text(buf) + 10);
+    fill_rect(6, kHudH - 54, w, 12, 4, 10, 20, 195);
+    stroke_rect(6, kHudH - 54, w, 12, 55, 210, 165, 210);
+    f.draw_text(canvas_.data(), kHudW, kHudH, 11, kHudH - 51, buf, 120, 255, 195, 255);
+}
+
+void VkHud::render_canvas(const WorldSim& sim, const RadarMaps& radar, float alpha, bool vr_mode,
+                          const HudExtraState* extra) {
     // VR wrist tablet gets a translucent dark cyber-glass backdrop; desktop overlay stays transparent!
     if (vr_mode) {
         clear_canvas(4, 10, 20, 210);
@@ -655,10 +751,12 @@ void VkHud::render_canvas(const WorldSim& sim, const RadarMaps& radar, float alp
                   static_cast<int>(save.stats_jump.lower_crashes + save.stats_jump.higher_crashes));
     f_sm.draw_text(canvas_.data(), kHudW, kHudH, 10, 59, stat_buf, 170, 225, 240);
 
+    const auto& loc = Localization::instance();
     if (combat.is_chaff_active(sim.tick_count())) {
         fill_rect(6, 75, 96, 13, 20, 90, 120, 215);
         stroke_rect(6, 75, 96, 13, 95, 245, 255, 255);
-        f_sm.draw_text(canvas_.data(), kHudW, kHudH, 12, 77, "CHAFF ACTIVE", 220, 255, 255);
+        f_sm.draw_text(canvas_.data(), kHudW, kHudH, 12, 77,
+                       loc.resolve("hud.chaff", "CHAFF ACTIVE"), 220, 255, 255);
     }
 
     // 1b. Boss / Perfect One Health & Phase Bar (Top-Center during Lieutenant & Final Encounters)
@@ -678,15 +776,18 @@ void VkHud::render_canvas(const WorldSim& sim, const RadarMaps& radar, float alp
                 "CHAMELEON", "CHANCE", "LOKI", "RAVEN",
                 "PERFECT MALE", "PERFECT FEMALE", "PERFECT ROBOT",
             };
-            const char* bname = (boss->cid >= 0 && boss->cid < 19) ? kBossNames[boss->cid] : "BOSS";
+            const char* bname_en = (boss->cid >= 0 && boss->cid < 19) ? kBossNames[boss->cid] : "BOSS";
+            const char* bname = loc.character_name(boss->cid, bname_en);
             const int bx = 128, by = 6, bw = 104, bh = 24;
             fill_rect(bx, by, bw, bh, 22, 8, 14, 210);
             stroke_rect(bx, by, bw, bh, 240, 85, 70, 240);
             f_sm.draw_text(canvas_.data(), kHudW, kHudH, bx + 4, by + 2, bname, 255, 210, 140);
             if (boss->invulnerable) {
-                f_sm.draw_text(canvas_.data(), kHudW, kHudH, bx + bw - 34, by + 2, "SHLD", 110, 235, 255);
+                f_sm.draw_text(canvas_.data(), kHudW, kHudH, bx + bw - 34, by + 2,
+                               loc.resolve("hud.shld", "SHLD"), 110, 235, 255);
             } else if (boss->cloaked) {
-                f_sm.draw_text(canvas_.data(), kHudW, kHudH, bx + bw - 34, by + 2, "CLK", 180, 160, 255);
+                f_sm.draw_text(canvas_.data(), kHudW, kHudH, bx + bw - 34, by + 2,
+                               loc.resolve("hud.clk", "CLK"), 180, 160, 255);
             }
             float frac = (boss->dmax > 0)
                              ? std::clamp(static_cast<float>(boss->d) / static_cast<float>(boss->dmax), 0.0f, 1.0f)
@@ -734,16 +835,18 @@ void VkHud::render_canvas(const WorldSim& sim, const RadarMaps& radar, float alp
         }
 
         f_sm.draw_text(canvas_.data(), kHudW, kHudH, sx + 30, base_y + 5,
-                       SaveState::weapon_name(wid), active ? 255 : 185, active ? 255 : 215, 235);
+                       loc.weapon_name(wid, SaveState::weapon_name(wid)),
+                       active ? 255 : 185, active ? 255 : 215, 235);
 
         char ammo_buf[24];
         if (wid == WPN_STANDARD || wid == WPN_DEFAULT13) {
-            std::snprintf(ammo_buf, sizeof(ammo_buf), "INF");
+            std::snprintf(ammo_buf, sizeof(ammo_buf), "%s", loc.resolve("hud.inf", "INF"));
         } else {
             std::snprintf(ammo_buf, sizeof(ammo_buf), "x%u", static_cast<unsigned>(save.have_ammo(wid)));
         }
-        f_num.draw_text(canvas_.data(), kHudW, kHudH, sx + 30, base_y + 17, ammo_buf,
-                        active ? 110 : 140, active ? 255 : 210, active ? 210 : 220);
+        (loc.is_japanese() && (wid == WPN_STANDARD || wid == WPN_DEFAULT13) ? f_sm : f_num)
+            .draw_text(canvas_.data(), kHudW, kHudH, sx + 30, base_y + 17, ammo_buf,
+                       active ? 110 : 140, active ? 255 : 210, active ? 210 : 220);
     }
 
     // 4. Desktop center reticle + hit marker (in VR the 6DoF hand laser is the sight!)
@@ -768,14 +871,46 @@ void VkHud::render_canvas(const WorldSim& sim, const RadarMaps& radar, float alp
 
     // 5. Active HUD Banner (weapon pickup, rank promotion, Huffman, critical warning)
     if (const HudBanner* b = combat.active_banner(sim.tick_count())) {
-        int tw = f_msg.measure_text(b->text.c_str());
+        std::string btext = loc.translate_banner(b->text);
+        int tw = f_msg.measure_text(btext.c_str());
         int bw = std::min(kHudW - 16, tw + 16);
         int bx = (kHudW - bw) / 2;
         int by = 92;
         fill_rect(bx, by, bw, 18, b->is_warning ? 95 : 10, b->is_warning ? 16 : 34, b->is_warning ? 16 : 58, 225);
         stroke_rect(bx, by, bw, 18, b->is_warning ? 255 : 85, b->is_warning ? 85 : 235, b->is_warning ? 65 : 255, 255);
-        f_msg.draw_text(canvas_.data(), kHudW, kHudH, bx + 8, by + 4, b->text.c_str(),
+        f_msg.draw_text(canvas_.data(), kHudW, kHudH, bx + 8, by + 4, btext.c_str(),
                         b->is_warning ? 255 : 215, b->is_warning ? 220 : 255, b->is_warning ? 120 : 255);
+    }
+
+    // 5b. 3D Positional Damage Indicator Arc (points toward attacker relative to player yaw)
+    if (combat.damage_dir_alpha() > 0.02f) {
+        float dx = combat.damage_src_x() - sim.interp_x(alpha);
+        float dy = combat.damage_src_y() - sim.interp_y(alpha);
+        if (dx * dx + dy * dy > 1.0f) {
+            float hit_ang = std::atan2(dy, dx);
+            float ply_ang = sim.yaw_deg() * (3.14159265f / 180.0f);
+            // Relative angle: 0 = straight ahead (top of screen), +pi/2 = left, -pi/2 = right
+            float rel = hit_ang - ply_ang;
+            float cx = static_cast<float>(kHudW / 2);
+            float cy = static_cast<float>(kHudH / 2);
+            float rad = 42.0f;
+            uint8_t da = static_cast<uint8_t>(std::clamp(combat.damage_dir_alpha(), 0.0f, 1.0f) * 245.0f);
+            for (int k = -8; k <= 8; ++k) {
+                float a = rel + static_cast<float>(k) * 0.055f;
+                int px = static_cast<int>(cx - std::sin(a) * rad);
+                int py = static_cast<int>(cy - std::cos(a) * rad);
+                fill_rect(px - 1, py - 1, 3, 3, 255, 45, 35, da);
+            }
+        }
+    }
+
+    // 5c. Cinematic Boss Intro Title Card & Optional Performance HUD Overlay
+    boss_intro_active_ = (extra && extra->boss_intro_cid >= 6 && extra->boss_intro_timer > 0.0f);
+    if (boss_intro_active_) {
+        draw_boss_intro_card(extra->boss_intro_cid, extra->boss_intro_timer);
+    }
+    if (extra && extra->show_perf_hud) {
+        draw_perf_overlay(*extra);
     }
 
     // 6. Pause Menu overlay (DrawPauseRow 0x024adc)
@@ -785,9 +920,9 @@ void VkHud::render_canvas(const WorldSim& sim, const RadarMaps& radar, float alp
 }
 
 void VkHud::update_and_upload(VkContext& vk, const WorldSim& sim, const RadarMaps& radar,
-                              float alpha, bool vr_mode) {
+                              float alpha, bool vr_mode, const HudExtraState* extra) {
     if (!gpu_ready_) return;
-    render_canvas(sim, radar, alpha, vr_mode);
+    render_canvas(sim, radar, alpha, vr_mode, extra);
 
     std::memcpy(staging_mapped_, canvas_.data(), canvas_.size());
     vk.submit_oneshot([&](VkCommandBuffer cb) {
@@ -938,7 +1073,7 @@ void VkHud::record_draw_vr_visor(VkCommandBuffer cb, VkExtent2D extent,
                                  const glm::vec3& eye_pos_m,
                                  const glm::quat& eye_rot,
                                  const WorldSim& sim) const {
-    if (!gpu_ready_ || pipeline_3d_ == VK_NULL_HANDLE || !sim.is_paused()) return;
+    if (!gpu_ready_ || pipeline_3d_ == VK_NULL_HANDLE || (!sim.is_paused() && !boss_intro_active_)) return;
 
     VkViewport vp{0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f, 1.0f};
     VkRect2D sc{{0, 0}, extent};

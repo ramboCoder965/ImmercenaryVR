@@ -73,6 +73,7 @@ private:
     void render_title_menu(const GameShell& shell, const FontBank& fonts);
     void render_save_load(const GameShell& shell, const FontBank& fonts);
     void render_settings(const GameShell& shell, const FontBank& fonts);
+    void render_boss_rush(const GameShell& shell, const FontBank& fonts);
     void render_film(const CinepakPlayer& film, const FontBank& fonts);
     void render_stats(const GameShell& shell, const SaveState& save, const FontBank& fonts);
     void render_doasys(const DoasysEngine& doasys, const SaveState& save, const FontBank& fonts);

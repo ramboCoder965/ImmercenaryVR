@@ -297,6 +297,100 @@ void AudioEngine::pump_device() {
 #endif
 }
 
+void AudioEngine::set_listener_pose(float wx, float wy, float wz,
+                                    float fwd_x, float fwd_y, float fwd_z,
+                                    float right_x, float right_y, float right_z,
+                                    float up_x, float up_y, float up_z) {
+    std::lock_guard<std::mutex> lock(mtx_);
+    listener_pose_valid_ = true;
+    lis_x_ = wx; lis_y_ = wy; lis_z_ = wz;
+    lis_fx_ = fwd_x; lis_fy_ = fwd_y; lis_fz_ = fwd_z;
+    lis_rx_ = right_x; lis_ry_ = right_y; lis_rz_ = right_z;
+    lis_ux_ = up_x; lis_uy_ = up_y; lis_uz_ = up_z;
+}
+
+void AudioEngine::set_reverb_environment(bool in_arena) {
+    std::lock_guard<std::mutex> lock(mtx_);
+    reverb_in_arena_ = in_arena;
+}
+
+void AudioEngine::update_voice_3d_params(Voice& v) const {
+    float dx = v.src_x - lis_x_;
+    float dy = v.src_y - lis_y_;
+    float dz = v.src_z - lis_z_;
+    float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+    float atten = 1.0f / (1.0f + dist * 0.016f);
+
+    float inv_d = (dist > 1e-3f) ? (1.0f / dist) : 0.0f;
+    float nx = dx * inv_d, ny = dy * inv_d, nz = dz * inv_d;
+
+    float dot_r = std::clamp(nx * lis_rx_ + ny * lis_ry_ + nz * lis_rz_, -1.0f, 1.0f);
+    float dot_f = std::clamp(nx * lis_fx_ + ny * lis_fy_ + nz * lis_fz_, -1.0f, 1.0f);
+    float dot_u = std::clamp(nx * lis_ux_ + ny * lis_uy_ + nz * lis_uz_, -1.0f, 1.0f);
+
+    float ang = (dot_r + 1.0f) * 0.25f * 3.14159265f;
+    float vol = v.base_vol * atten;
+
+    if (binaural_3d_.load()) {
+        // Front/back pinna attenuation (sounds behind head are slightly quieter & warmer)
+        float back_mul = (dot_f < 0.0f) ? (1.0f + 0.16f * dot_f) : 1.0f;
+        // Head-shadow ILD + pinna brightness cue
+        float air = std::clamp(1.0f - dist * 0.0022f, 0.42f, 1.0f);
+        float back_lp = (dot_f < 0.0f) ? (1.0f + 0.42f * dot_f) : 1.0f;
+        float elev_boost = (dot_u > 0.0f) ? (1.0f + 0.08f * dot_u) : (1.0f + 0.12f * dot_u);
+
+        float shadow_l = (dot_r > 0.0f) ? (1.0f - 0.68f * dot_r) : 1.0f;
+        float shadow_r = (dot_r < 0.0f) ? (1.0f + 0.68f * dot_r) : 1.0f;
+
+        v.gain_l = vol * back_mul * std::cos(ang) * (0.85f + 0.15f * shadow_l);
+        v.gain_r = vol * back_mul * std::sin(ang) * (0.85f + 0.15f * shadow_r);
+        v.lp_alpha_l = std::clamp(shadow_l * back_lp * air * elev_boost, 0.16f, 1.0f);
+        v.lp_alpha_r = std::clamp(shadow_r * back_lp * air * elev_boost, 0.16f, 1.0f);
+
+        // Woodworth spherical-head ITD micro-delay (~0.63 ms max = 28 samples @ 44.1 kHz)
+        int itd = static_cast<int>(std::abs(dot_r) * 28.0f);
+        v.delay_l = (dot_r > 0.0f) ? itd : 0;
+        v.delay_r = (dot_r < 0.0f) ? itd : 0;
+    } else {
+        v.gain_l = vol * std::cos(ang);
+        v.gain_r = vol * std::sin(ang);
+        v.lp_alpha_l = 1.0f;
+        v.lp_alpha_r = 1.0f;
+        v.delay_l = 0;
+        v.delay_r = 0;
+    }
+}
+
+void AudioEngine::process_reverb_sample(float in_l, float in_r, float& out_l, float& out_r) {
+    if (!binaural_3d_.load()) {
+        out_l = out_r = 0.0f;
+        return;
+    }
+    const float decay = reverb_in_arena_ ? 0.54f : 0.30f;
+    const float wet = reverb_in_arena_ ? 0.28f : 0.13f;
+
+    float d_l1 = rev_l1_[rev_idx_l1_];
+    float d_r1 = rev_r1_[rev_idx_r1_];
+    float d_l2 = rev_l2_[rev_idx_l2_];
+    float d_r2 = rev_r2_[rev_idx_r2_];
+
+    rev_damp_l_ += (d_l1 * 0.55f + d_r2 * 0.45f - rev_damp_l_) * 0.45f;
+    rev_damp_r_ += (d_r1 * 0.55f + d_l2 * 0.45f - rev_damp_r_) * 0.45f;
+
+    rev_l1_[rev_idx_l1_] = in_l + rev_damp_r_ * decay;
+    rev_r1_[rev_idx_r1_] = in_r + rev_damp_l_ * decay;
+    rev_l2_[rev_idx_l2_] = in_l * 0.7f + rev_damp_l_ * (decay * 0.85f);
+    rev_r2_[rev_idx_r2_] = in_r * 0.7f + rev_damp_r_ * (decay * 0.85f);
+
+    rev_idx_l1_ = (rev_idx_l1_ + 1) % kRevLenL1;
+    rev_idx_r1_ = (rev_idx_r1_ + 1) % kRevLenR1;
+    rev_idx_l2_ = (rev_idx_l2_ + 1) % kRevLenL2;
+    rev_idx_r2_ = (rev_idx_r2_ + 1) % kRevLenR2;
+
+    out_l = (d_l1 + d_l2 * 0.65f) * wet;
+    out_r = (d_r1 + d_r2 * 0.65f) * wet;
+}
+
 void AudioEngine::play_sfx(SfxId id, float volume, float pan) {
     if (id < 0 || id >= SFX_COUNT) return;
     std::lock_guard<std::mutex> lock(mtx_);
@@ -308,39 +402,65 @@ void AudioEngine::play_sfx(SfxId id, float volume, float pan) {
     float gl = volume * std::cos(ang);
     float gr = volume * std::sin(ang);
 
-    // Subtle ITD micro-delay (~0.45 ms max = ~20 samples @ 44.1 kHz) for VR spatial immersion
     int dl = 0, dr = 0;
-    if (hrtf_itd_.load()) {
+    if (binaural_3d_.load() && hrtf_itd_.load()) {
         int itd = static_cast<int>(std::abs(pan) * 20.0f);
         if (pan > 0.0f) dl = itd;
         else if (pan < 0.0f) dr = itd;
     }
 
+    Voice nv{};
+    nv.active = true;
+    nv.clip = &clip;
+    nv.gain_l = gl;
+    nv.gain_r = gr;
+    nv.delay_l = dl;
+    nv.delay_r = dr;
+    nv.spatial = false;
+
     for (auto& v : voices_) {
         if (!v.active) {
-            v = {true, &clip, 0, gl, gr, dl, dr};
+            v = nv;
             return;
         }
     }
-    // Steal voice 0 if full
-    voices_[0] = {true, &clip, 0, gl, gr, dl, dr};
+    voices_[0] = nv;
 }
 
 void AudioEngine::play_sfx_3d(SfxId id, float wx, float wy, float wz,
                               float listener_x, float listener_y, float listener_z,
                               float listener_yaw_deg, float base_volume) {
-    float dx = wx - listener_x;
-    float dy = wy - listener_y;
-    float dz = wz - listener_z;
-    float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
-    float atten = 1.0f / (1.0f + dist * 0.018f);
-    if (atten < 0.03f) return;
+    if (id < 0 || id >= SFX_COUNT) return;
+    std::lock_guard<std::mutex> lock(mtx_);
+    const AudioClip& clip = sfx_[id];
+    if (clip.pcm.empty()) return;
 
-    float rad = listener_yaw_deg * (3.14159265f / 180.0f);
-    float right_x = std::sin(rad);
-    float right_y = -std::cos(rad);
-    float pan = (dist > 1e-3f) ? std::clamp((dx * right_x + dy * right_y) / dist, -1.0f, 1.0f) : 0.0f;
-    play_sfx(id, base_volume * atten, pan);
+    if (!listener_pose_valid_) {
+        float rad = listener_yaw_deg * (3.14159265f / 180.0f);
+        lis_x_ = listener_x; lis_y_ = listener_y; lis_z_ = listener_z;
+        lis_fx_ = std::cos(rad); lis_fy_ = std::sin(rad); lis_fz_ = 0.0f;
+        lis_rx_ = std::sin(rad); lis_ry_ = -std::cos(rad); lis_rz_ = 0.0f;
+        lis_ux_ = 0.0f; lis_uy_ = 0.0f; lis_uz_ = 1.0f;
+    }
+
+    Voice nv{};
+    nv.active = true;
+    nv.clip = &clip;
+    nv.spatial = true;
+    nv.src_x = wx;
+    nv.src_y = wy;
+    nv.src_z = wz;
+    nv.base_vol = base_volume;
+    update_voice_3d_params(nv);
+    if (nv.gain_l + nv.gain_r < 0.02f) return;
+
+    for (auto& v : voices_) {
+        if (!v.active) {
+            v = nv;
+            return;
+        }
+    }
+    voices_[0] = nv;
 }
 
 bool AudioEngine::play_music(const OperaVfs& vfs, const std::string& vfs_path, bool loop) {
@@ -404,6 +524,112 @@ size_t AudioEngine::queued_stream_frames() const {
     return stream_fifo_.size() / 2;
 }
 
+void AudioEngine::ensure_procedural_clips() {
+    if (!proc_step_pavement_.pcm.empty() && !proc_step_splash_.pcm.empty()) return;
+
+    auto next_noise = [](uint32_t& s) -> float {
+        s ^= s << 13;
+        s ^= s >> 17;
+        s ^= s << 5;
+        return static_cast<float>(static_cast<int32_t>(s & 0xffffu) - 32768) / 32768.0f;
+    };
+
+    // 1. Soft cyberpunk boot footstep on pavement (~70 ms)
+    {
+        constexpr size_t kN = static_cast<size_t>(kOutRate * 0.070);
+        proc_step_pavement_.sample_rate = kOutRate;
+        proc_step_pavement_.channels = 1;
+        proc_step_pavement_.pcm.resize(kN);
+        uint32_t rng = 0x12345678u;
+        float lp = 0.0f;
+        for (size_t i = 0; i < kN; ++i) {
+            float t = static_cast<float>(i) / static_cast<float>(kOutRate);
+            float env = std::exp(-t * 52.0f);
+            float thud = std::sin(kTwoPi * (95.0f - t * 420.0f) * t) * 0.65f;
+            float n = next_noise(rng);
+            lp += (n - lp) * 0.22f;
+            float s = (thud + lp * 0.55f) * env * 9500.0f;
+            proc_step_pavement_.pcm[i] = clamp_i16(s);
+        }
+    }
+
+    // 2. Water wading splash in lakes (~155 ms)
+    {
+        constexpr size_t kN = static_cast<size_t>(kOutRate * 0.155);
+        proc_step_splash_.sample_rate = kOutRate;
+        proc_step_splash_.channels = 1;
+        proc_step_splash_.pcm.resize(kN);
+        uint32_t rng = 0x87654321u;
+        float lp1 = 0.0f, lp2 = 0.0f;
+        for (size_t i = 0; i < kN; ++i) {
+            float t = static_cast<float>(i) / static_cast<float>(kOutRate);
+            float attack = std::min(1.0f, t / 0.014f);
+            float env = attack * std::exp(-t * 21.0f);
+            float n = next_noise(rng);
+            lp1 += (n - lp1) * 0.35f;
+            lp2 += (lp1 - lp2) * 0.08f;
+            float band = lp1 - lp2;  // band-pass water hiss
+            float bloop = std::sin(kTwoPi * (260.0f + t * 900.0f) * t) * std::exp(-t * 38.0f) * 0.28f;
+            float s = (band * 0.95f + bloop) * env * 12000.0f;
+            proc_step_splash_.pcm[i] = clamp_i16(s);
+        }
+    }
+}
+
+void AudioEngine::play_footstep(bool in_lake, bool left_foot) {
+    std::lock_guard<std::mutex> lock(mtx_);
+    ensure_procedural_clips();
+    const AudioClip& clip = in_lake ? proc_step_splash_ : proc_step_pavement_;
+    if (clip.pcm.empty()) return;
+
+    float vol = in_lake ? 0.55f : 0.38f;
+    float pan = left_foot ? -0.18f : 0.18f;
+    float ang = (pan + 1.0f) * 0.25f * 3.14159265f;
+    float gl = vol * std::cos(ang);
+    float gr = vol * std::sin(ang);
+
+    for (auto& v : voices_) {
+        if (!v.active) {
+            v = {true, &clip, 0, gl, gr, 0, 0};
+            return;
+        }
+    }
+    voices_[kMaxVoices - 1] = {true, &clip, 0, gl, gr, 0, 0};
+}
+
+void AudioEngine::set_world_ambience(float intensity, bool in_arena) {
+    std::lock_guard<std::mutex> lock(mtx_);
+    ambience_intensity_ = std::clamp(intensity, 0.0f, 1.0f);
+    ambience_arena_ = in_arena;
+}
+
+void AudioEngine::synth_ambience_sample(float& out_l, float& out_r) {
+    if (ambience_intensity_ <= 0.001f) {
+        out_l = out_r = 0.0f;
+        return;
+    }
+    // Filtered pink-ish wind noise + subtle cyberpunk power-grid sub-hum
+    amb_rng_ ^= amb_rng_ << 13;
+    amb_rng_ ^= amb_rng_ >> 17;
+    amb_rng_ ^= amb_rng_ << 5;
+    float n1 = static_cast<float>(static_cast<int32_t>(amb_rng_ & 0xffffu) - 32768) / 32768.0f;
+    float n2 = static_cast<float>(static_cast<int32_t>((amb_rng_ >> 16) & 0xffffu) - 32768) / 32768.0f;
+
+    float cutoff = ambience_arena_ ? 0.012f : 0.024f;
+    amb_lp_l_ += (n1 - amb_lp_l_) * cutoff;
+    amb_lp_r_ += (n2 - amb_lp_r_) * cutoff;
+
+    amb_lfo_ = std::fmod(amb_lfo_ + kTwoPi * 0.14 / kOutRate, kTwoPi);
+    double hum_hz = ambience_arena_ ? 48.0 : 58.0;
+    amb_hum_phase_ = std::fmod(amb_hum_phase_ + kTwoPi * hum_hz / kOutRate, kTwoPi);
+
+    float sway = 0.72f + 0.28f * static_cast<float>(std::sin(amb_lfo_));
+    float hum = static_cast<float>(std::sin(amb_hum_phase_)) * 0.18f;
+    float amp = ambience_intensity_ * 1250.0f;
+    out_l = (amb_lp_l_ * sway + hum) * amp;
+    out_r = (amb_lp_r_ * (1.44f - sway) + hum) * amp;
+}
+
 void AudioEngine::set_spire_synth(SpireSynthKind kind, float intensity) {
     std::lock_guard<std::mutex> lock(mtx_);
     spire_kind_ = kind;
@@ -447,9 +673,31 @@ void AudioEngine::mix_stereo_i16(int16_t* out_lr, size_t frames) {
     const size_t mus_ch = static_cast<size_t>(std::max(1, music_.channels));
     const size_t mus_frames = music_.pcm.size() / mus_ch;
 
+    // Re-spatialize active 3D voices against the live 6DoF HMD head orientation once per block
+    for (auto& v : voices_) {
+        if (v.active && v.spatial) {
+            update_voice_3d_params(v);
+        }
+    }
+
+    // Spatialize central DOAsys Spire hum toward (0, 0, 15) when 3D binaural is active
+    float spire_gl = 1.0f, spire_gr = 1.0f;
+    if (binaural_3d_.load() && listener_pose_valid_ && spire_kind_ != SpireSynthKind::None) {
+        float dx = -lis_x_, dy = -lis_y_, dz = 15.0f - lis_z_;
+        float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (d > 1.0f) {
+            float pan = std::clamp((dx * lis_rx_ + dy * lis_ry_ + dz * lis_rz_) / d, -1.0f, 1.0f);
+            float ang = (pan + 1.0f) * 0.25f * 3.14159265f;
+            spire_gl = std::cos(ang) * 1.414f;
+            spire_gr = std::sin(ang) * 1.414f;
+        }
+    }
+
     for (size_t f = 0; f < frames; ++f) {
         float acc_l = 0.0f;
         float acc_r = 0.0f;
+        float rev_in_l = 0.0f;
+        float rev_in_r = 0.0f;
 
         // 1. Streaming music
         if (mus_on && mus_frames > 0) {
@@ -478,13 +726,13 @@ void AudioEngine::mix_stereo_i16(int16_t* out_lr, size_t frames) {
             stream_fifo_.pop_front();
         }
 
-        // 3. Active SFX voices
+        // 3. Active SFX voices (with per-ear binaural head-shadow LP filter & ITD)
         for (auto& v : voices_) {
             if (!v.active || !v.clip) continue;
             const auto& pcm = v.clip->pcm;
             size_t ch = static_cast<size_t>(std::max(1, v.clip->channels));
             size_t total_f = pcm.size() / ch;
-            if (v.cursor >= total_f + 24) {
+            if (v.cursor >= total_f + 32) {
                 v.active = false;
                 continue;
             }
@@ -494,16 +742,41 @@ void AudioEngine::mix_stereo_i16(int16_t* out_lr, size_t frames) {
             };
             size_t idx_l = (v.cursor >= static_cast<size_t>(v.delay_l)) ? (v.cursor - static_cast<size_t>(v.delay_l)) : total_f;
             size_t idx_r = (v.cursor >= static_cast<size_t>(v.delay_r)) ? (v.cursor - static_cast<size_t>(v.delay_r)) : total_f;
-            acc_l += sample_at(idx_l, 0) * v.gain_l;
-            acc_r += sample_at(idx_r, 1) * v.gain_r;
+            float sl = sample_at(idx_l, 0);
+            float sr = sample_at(idx_r, 1);
+            if (v.spatial) {
+                v.lp_l += (sl - v.lp_l) * v.lp_alpha_l;
+                v.lp_r += (sr - v.lp_r) * v.lp_alpha_r;
+                float vl = v.lp_l * v.gain_l;
+                float vr = v.lp_r * v.gain_r;
+                acc_l += vl;
+                acc_r += vr;
+                rev_in_l += vl;
+                rev_in_r += vr;
+            } else {
+                acc_l += sl * v.gain_l;
+                acc_r += sr * v.gain_r;
+            }
             ++v.cursor;
         }
 
-        // 4. Native procedural Spire Synth
+        // 3b. Acoustic environment reverb (open city vs enclosed boss arena)
+        float rv_l = 0.0f, rv_r = 0.0f;
+        process_reverb_sample(rev_in_l, rev_in_r, rv_l, rv_r);
+        acc_l += rv_l;
+        acc_r += rv_r;
+
+        // 4. Native procedural Spire Synth (spatialized toward central spire)
         float sp_l = 0.0f, sp_r = 0.0f;
         synth_spire_sample(sp_l, sp_r);
-        acc_l += sp_l;
-        acc_r += sp_r;
+        acc_l += sp_l * spire_gl;
+        acc_r += sp_r * spire_gr;
+
+        // 5. Optional procedural cyberpunk city wind / arena ambience bed
+        float am_l = 0.0f, am_r = 0.0f;
+        synth_ambience_sample(am_l, am_r);
+        acc_l += am_l;
+        acc_r += am_r;
 
         out_lr[f * 2 + 0] = clamp_i16(acc_l * master);
         out_lr[f * 2 + 1] = clamp_i16(acc_r * master);

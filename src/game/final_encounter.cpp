@@ -79,7 +79,8 @@ const char* FinalEncounter::form_name(int cid) {
     }
 }
 
-bool FinalEncounter::start(const OperaVfs& vfs, WorldSim& sim, RadarMaps& radar, bool use_random_start_pos) {
+bool FinalEncounter::start(const OperaVfs& vfs, WorldSim& sim, RadarMaps& radar,
+                           bool use_random_start_pos, int forced_form_cid) {
     if (!p1e_world_loaded_) {
         if (!p1e_world_.load(vfs, "Perfect/P1EncWorld.B3D")) {
             IM_LOGE("FinalEncounter: failed to load Perfect/P1EncWorld.B3D");
@@ -91,8 +92,12 @@ bool FinalEncounter::start(const OperaVfs& vfs, WorldSim& sim, RadarMaps& radar,
     // EnterPerfect (0x01c45c): restore current DOA to earned max before final battle (p1e main 0x1630c)
     sim.save().enter_perfect(0);
 
-    // Choose Perfect One form from player's highest earned stat (0x0052a4)
-    form_cid_ = choose_perfect_one_form(sim.save(), sim.rng());
+    // Choose Perfect One form from player's highest earned stat (0x0052a4), or forced form in Boss Rush
+    if (forced_form_cid >= kCidMale && forced_form_cid <= kCidRobot) {
+        form_cid_ = forced_form_cid;
+    } else {
+        form_cid_ = choose_perfect_one_form(sim.save(), sim.rng());
+    }
     active_ = true;
     stage_ = PerfectOneStage::Approach;
     start_tick_ = sim.tick_count();

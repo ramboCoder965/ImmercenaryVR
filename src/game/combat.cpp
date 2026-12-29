@@ -27,12 +27,16 @@ inline int32_t mulsf16(int32_t a, int32_t b) {
 
 void CombatSystem::reset() {
     for (auto& p : projectiles_) p = {};
+    for (auto& dp : damage_popups_) dp = {};
+    popup_write_idx_ = 0;
     banner_ = {};
     chaff_until_tick_ = 0;
     fire_cooldown_ticks_ = 0;
     nuke_flash_ticks_ = 0;
     damage_flash_ticks_ = 0;
     hit_marker_ticks_ = 0;
+    screen_shake_ticks_ = 0;
+    damage_dir_ticks_ = 0;
 }
 
 void CombatSystem::post_banner(const SaveState& save, const std::string& text, bool is_warning,
@@ -76,6 +80,21 @@ Projectile* CombatSystem::alloc_projectile() {
     return nullptr;
 }
 
+void CombatSystem::push_damage_popup(float wx, float wy, float wz, int amount,
+                                     bool is_crit, bool is_rank_up, uint64_t now_tick) {
+    DamagePopup& dp = damage_popups_[popup_write_idx_ % kMaxDamagePopups];
+    ++popup_write_idx_;
+    dp.active = true;
+    dp.wx = wx;
+    dp.wy = wy;
+    dp.wz = wz;
+    dp.amount = amount;
+    dp.is_crit = is_crit;
+    dp.is_rank_up = is_rank_up;
+    dp.spawn_tick = now_tick;
+    dp.expire_tick = now_tick + (is_rank_up ? 105 : 52);
+}
+
 bool CombatSystem::fire_player_weapon(WorldSim& sim, int weapon_id,
                                       float origin_x, float origin_y, float origin_z,
                                       float dir_x, float dir_y, float dir_z,
@@ -84,13 +103,14 @@ bool CombatSystem::fire_player_weapon(WorldSim& sim, int weapon_id,
     if (weapon_id == WPN_DEFAULT13) weapon_id = WPN_STANDARD;
     if (weapon_id < 0 || weapon_id > 12) return false;
 
+    const int eff_mode = sim.infinite_ammo() ? 1 : game_mode;
     SaveState& save = sim.save();
     uint64_t now = sim.tick_count();
 
     // City power check: only standard laser works when city power is off
     if (sim.city_power_level() <= 0 && weapon_id != WPN_STANDARD) return false;
     if (fire_cooldown_ticks_ > 0) return false;
-    if (save.have_ammo(weapon_id, game_mode) == 0) return false;
+    if (!sim.infinite_ammo() && save.have_ammo(weapon_id, eff_mode) == 0) return false;
 
     // ------------------------------------------------------------------
     // Non-projectile instant algorithms (IDs 9..12 -> fn_029574)
@@ -98,23 +118,23 @@ bool CombatSystem::fire_player_weapon(WorldSim& sim, int weapon_id,
     if (weapon_id >= WPN_ANNABALLS) {
         switch (weapon_id) {
             case WPN_ANNABALLS:
-                save.use_ammo(WPN_ANNABALLS, game_mode);
+                if (!sim.infinite_ammo()) save.use_ammo(WPN_ANNABALLS, eff_mode);
                 save.o = save.omax + 0x320000;  // +50.0 Offense boost
                 post_banner(save, "ANNABALLS ACTIVATED - OFFENSE SURGE!", false, now);
                 break;
             case WPN_ASHFLAY:
-                save.use_ammo(WPN_ASHFLAY, game_mode);
+                if (!sim.infinite_ammo()) save.use_ammo(WPN_ASHFLAY, eff_mode);
                 save.a = save.amax + 0x320000;  // +50.0 Agility boost
                 post_banner(save, "ASHFLAY ACTIVATED - AGILITY SURGE!", false, now);
                 break;
             case WPN_CHAFF:
-                save.use_ammo(WPN_CHAFF, game_mode);
+                if (!sim.infinite_ammo()) save.use_ammo(WPN_CHAFF, eff_mode);
                 chaff_until_tick_ = now + kChaffDurationTicks;
                 if (sim.audio()) sim.audio()->play_sfx(SFX_CHAFF, 0.9f);
                 post_banner(save, "CHAFF SHIELD ACTIVE", false, now);
                 break;
             case WPN_PEMS: {
-                save.use_ammo(WPN_PEMS, game_mode);
+                if (!sim.infinite_ammo()) save.use_ammo(WPN_PEMS, eff_mode);
                 if (sim.audio()) sim.audio()->play_sfx(SFX_PEMS, 0.95f);
                 // fn_0293d8: emergency teleport to DOAsys spire plaza (±40, ±40), facing (0, 0)
                 float tx = (sim.player_x() < 0.0f) ? -40.0f : 40.0f;
@@ -398,10 +418,19 @@ void CombatSystem::crash_mover(WorldSim& sim, const RadarMaps& radar, int mover_
     SaveState& save = sim.save();
     bool ranked_up = save.credit_crash(m.rank, m.cid, killed_by_player);
     if (killed_by_player) {
+        if (m.cid >= 6) {
+            screen_shake_ticks_ = 14;
+            push_haptic(true, true, 0.95f, 0.22f);
+        }
         if (ranked_up) {
             char buf[64];
             std::snprintf(buf, sizeof(buf), "RANK PROMOTED TO %u!", static_cast<unsigned>(save.rank()));
             post_banner(save, buf, false, sim.tick_count(), 210);
+            float mx = static_cast<float>(m.x) / 65536.0f;
+            float my = static_cast<float>(m.y) / 65536.0f;
+            push_damage_popup(mx, my, m.ground_offset + m.height + 3.0f, static_cast<int>(save.rank()),
+                              true, true, sim.tick_count());
+            push_haptic(true, true, 0.85f, 0.18f);
         } else {
             post_banner(save, "RITHM CRASHED - COLLECT HUFFMAN STATIC", false, sim.tick_count(), 150);
         }
@@ -423,7 +452,9 @@ void CombatSystem::resolve_mover_hit(WorldSim& sim, const RadarMaps& radar, int 
     // Boss invulnerability windows (Tesla/Balkan shield, PerfectFemale liquid-metal melt)
     if (m.invulnerable) {
         if (sim.audio()) {
-            sim.audio()->play_sfx(SFX_HIT_BLDG, 0.7f);
+            sim.audio()->play_sfx_3d(SFX_HIT_BLDG, p.x, p.y, p.z,
+                                     sim.player_x(), sim.player_y(), sim.player_eye_z(),
+                                     sim.yaw_deg(), 0.75f);
         }
         return;
     }
@@ -487,6 +518,13 @@ void CombatSystem::resolve_mover_hit(WorldSim& sim, const RadarMaps& radar, int 
         int32_t dealt = std::min(dmg, std::max(0, m.d));
         sim.save().stats_jump.damage_dealt += dealt;
         hit_marker_ticks_ = 10;
+        int disp_dmg = std::max(1, static_cast<int>((dealt + 0x8000) >> 16));
+        push_damage_popup(mx, my, m.ground_offset + m.height + 1.5f, disp_dmg,
+                          (dealt >= 0x40000 || m.cid >= 6), false, sim.tick_count());
+        if (m.cid >= 6) {
+            screen_shake_ticks_ = std::max(screen_shake_ticks_, 6);
+            push_haptic(true, false, 0.55f, 0.08f);
+        }
     }
 
     m.d -= dmg;
@@ -499,7 +537,7 @@ void CombatSystem::resolve_mover_hit(WorldSim& sim, const RadarMaps& radar, int 
 
 void CombatSystem::resolve_player_hit(WorldSim& sim, const Projectile& p, int game_mode, bool is_splash) {
     // fn_029998 (direct hit) & fn_029a90 (splash hit)
-    if (game_mode == 1) return;  // god mode
+    if (game_mode == 1 || sim.god_mode()) return;  // god mode
 
     // CHAFF shield blocks incoming standard shots! (fn_029998 line 284)
     if (!is_splash && p.weapon_id == WPN_STANDARD && is_chaff_active(sim.tick_count())) {
@@ -523,6 +561,10 @@ void CombatSystem::resolve_player_hit(WorldSim& sim, const Projectile& p, int ga
     save.d = std::max(0, save.d - dmg);
     save.stats_jump.damage_taken += dmg;
     damage_flash_ticks_ = 18;
+    damage_dir_ticks_ = 36;
+    damage_src_x_ = p.origin_x;
+    damage_src_y_ = p.origin_y;
+    screen_shake_ticks_ = std::max(screen_shake_ticks_, 10);
     push_haptic(true, true, 0.78f, 0.14f);
 
     if (save.d <= (save.dmax >> 2)) {
@@ -538,7 +580,11 @@ void CombatSystem::detonate_aoe(WorldSim& sim, const RadarMaps& radar, Projectil
     else if (p.weapon_id == WPN_NUKE) {
         radius = 127.0f;
         nuke_flash_ticks_ = 24;
+        screen_shake_ticks_ = 16;
         push_haptic(true, true, 1.0f, 0.28f);
+    } else if (p.weapon_id == WPN_HEX) {
+        screen_shake_ticks_ = std::max(screen_shake_ticks_, 9);
+        push_haptic(true, true, 0.65f, 0.12f);
     }
     p.blast_radius = radius;
     if (sim.audio()) {
@@ -602,7 +648,10 @@ void CombatSystem::check_huffman_pickups(WorldSim& sim) {
         if (oct_dist_f(px, py, mx, my) < 9.0f) {
             if (save.collect_huffman(m.cid, m.rank, m.goner_doa_kind)) {
                 m.huffman_available = false;
-                if (sim.audio()) sim.audio()->play_sfx(SFX_HUFFMAN, 0.9f);
+                if (sim.audio()) {
+                    sim.audio()->play_sfx_3d(SFX_HUFFMAN, mx, my, 5.0f,
+                                             px, py, sim.player_eye_z(), sim.yaw_deg(), 0.95f);
+                }
                 push_haptic(false, true, 0.45f, 0.08f);
                 post_banner(save, "HUFFMAN STATIC COLLECTED - DOA INCREASED!", false, now, 150);
             }
@@ -704,6 +753,11 @@ void CombatSystem::step_tick(WorldSim& sim, const RadarMaps& radar, int game_mod
     if (nuke_flash_ticks_ > 0) --nuke_flash_ticks_;
     if (damage_flash_ticks_ > 0) --damage_flash_ticks_;
     if (hit_marker_ticks_ > 0) --hit_marker_ticks_;
+    if (screen_shake_ticks_ > 0) --screen_shake_ticks_;
+    if (damage_dir_ticks_ > 0) --damage_dir_ticks_;
+    for (auto& dp : damage_popups_) {
+        if (dp.active && now >= dp.expire_tick) dp.active = false;
+    }
 
     float px = sim.player_x();
     float py = sim.player_y();
@@ -781,6 +835,9 @@ void CombatSystem::step_tick(WorldSim& sim, const RadarMaps& radar, int game_mod
             }
             if (is_splash_weapon(p.weapon_id)) {
                 detonate_aoe(sim, radar, p, game_mode);
+            } else if (sim.audio()) {
+                sim.audio()->play_sfx_3d(SFX_HIT_BLDG, nx, ny, nz,
+                                         px, py, pz, sim.yaw_deg(), 0.55f);
             }
             p.vx = p.vy = p.vz = 0.0f;
             p.state = PROJ_DETONATE;
@@ -808,9 +865,14 @@ void CombatSystem::step_tick(WorldSim& sim, const RadarMaps& radar, int game_mod
             continue;
         }
 
-        // Player hit check for enemy shots (fn_0449d0 line 1098)
+        // Player hit check for enemy shots (fn_0449d0 line 1098) + 6DoF VR Roomscale Lean/Duck Dodge!
         if (!p.from_player) {
-            if (std::abs(p.x - px) < 3.5f && std::abs(p.y - py) < 3.5f && std::abs(p.z - pz) < 6.0f) {
+            float hit_x = px + sim.hmd_lean_wx();
+            float hit_y = py + sim.hmd_lean_wy();
+            float duck_z_scale = sim.is_ducking() ? 0.55f : 1.0f;
+            float hit_z = sim.is_ducking() ? (pz - 2.6f) : pz;
+            if (std::abs(p.x - hit_x) < 3.5f && std::abs(p.y - hit_y) < 3.5f &&
+                std::abs(p.z - hit_z) < 6.0f * duck_z_scale) {
                 resolve_player_hit(sim, p, game_mode, false);
                 p.vx = p.vy = p.vz = 0.0f;
                 p.state = PROJ_DETONATE;

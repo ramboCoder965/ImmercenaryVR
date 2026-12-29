@@ -176,15 +176,31 @@
   - `./scripts/package_release.sh`: Linux x64 Release + Android ARM64 APK (`immercenary-vr-arm64.apk`, v1.0.0) — **BUILD SUCCESSFUL**!
   - **GitHub Actions CI (`.github/workflows/build.yml`)**: All 4 platforms green (`Linux x64`, `Linux ARM64 Steam Frame`, `Windows x64 MSVC`, `Android ARM64 APK`).
 
+### Phase 6 — Japanese (`日本語`) Localization, 3D Binaural Audio & VR/Visual Enhancement Pack — COMPLETE
+- **Full Japanese (`日本語`) Localization & UTF-8 Glyph Renderer (`src/core/localization.*`, `src/assets/font_loader.cpp`, `scripts/gen_jp_glyphs.py`, `src/assets/jp_glyphs.h`)**:
+  - 3-way language selection (`Original` / `English` / `日本語`) covering Title/Settings/Boss Rush/Pause/Stats/HUD/Weapons/Characters/Boss Subtitles/Combat Banners/DOAsys subjects.
+  - Embedded 395-glyph 3-bit anti-aliased Japanese bitmap table (21 KB, generated from Noto Sans CJK JP via `scripts/gen_jp_glyphs.py`) with UTF-8 decoding in `ImmerFont`.
+- **Dynamic Real-Time Lighting, Shadows, Sky, Water & Retro 3DO Shaders (`shaders/world.{vert,frag}`, `src/render/shaders_spv.h`, `src/render/vk_world_renderer.*`)**:
+  - 16-light dynamic `LightingUbo` (projectiles, explosions, muzzle flash, flickering `pr.bright` potflames/torches, arena props, boss auras, Huffman drops), VR Wrist/Weapon Flashlight spotlight cone, wall ground-contact AO, 24 soft circular contact blob shadows, animated lake water specular shimmer & fresnel, cyberpunk gradient sky dome + **Dynamic Day/Night / Neon Weather Cycle** (`Auto Cycle` / `Cyber-Midnight` / `Neon Dusk` / `Electric Dawn`), 3 Visual Style presets (`Enhanced` / `Classic 1995` / `3DO Retro` 4×4 Bayer RGB555 dither), and instantaneous Linear/Nearest texture filtering toggle.
+- **3D Stereo Weather, Ripples, Smart VR Weapon Polish, Weapon Wheel & 3D Holotable (`src/render/vk_world_renderer.*`, `src/xr/xr_context.*`)**:
+  - 3D stereo cyber-rain/arena embers/data-motes, detonation spark bursts, expanding 3D lake-wading ripple rings, animated cyber-arm recoil + glowing emitter coils + low-ammo pulsing, and Smart VR Laser Lock-On (wall/floor/enemy raycast + rotating 3D holographic target diamond + floating enemy health bar).
+  - **Physical VR Radial Weapon Wheel** (hold off-hand trigger + push turn stick + release to equip any of 8 weapons) and **Interactive 3D Minimap / Tactical Holotable** floating above the off-hand wrist when Map is toggled.
+- **True 3D Binaural Spatial Audio + Acoustic Arena Reverb + Procedural World Audio (`src/audio/audio_engine.*`)**:
+  - Live 6DoF HMD head-tracking listener pose (`set_listener_pose`), Woodworth ITD micro-delay, per-ear head-shadowing ILD low-pass filter, front/back pinna darkening, elevation cues, stereo early-reflection + reverb tank (open city vs. echoing boss arenas), spatialized wall impacts / Huffmans / DOAsys Spire hum, plus synthesized pavement footsteps, lake wading splashes, and cyberpunk city wind/power-grid ambience.
+- **Boss Rush, Boss Intro Title Card, Roomscale Dodge, Damage Popups/Arcs, Cyber-Cheats & Performance HUD (`src/game/combat.*`, `src/game/world_sim.*`, `src/game/overworld_app.*`, `src/render/vk_hud.*`, `src/core/settings.*`)**:
+  - `BossRushMenu` (jump directly into any of the 9 Lieutenant Arenas or any of the 3 Perfect One forms).
+  - Polished 3.6s glassmorphic **Boss Intro Title Card** (localized name + subtitle, neon corner brackets, animated sweep bar, 3D floating VR visor).
+  - Physical **6DoF Roomscale Ducking (`< 1.15m`) & Leaning Dodge**, 3D neon floating damage numbers & golden Rank-Up popups, 3D positional damage indicator arcs, Desktop micro screen-shake + VR haptic curves, practice **God Mode / Infinite Ammo** toggles, and live **Performance HUD** (`FPS / ms / active lights / style / 3D audio`) persisted across 22 rows in `settings.ini`.
+- **Verified**:
+  - All 5 test suites (`immercenary_tests`..`immercenary_phase5_tests`) + **ASan/UBSan** (`build/linux-x64-asan/immercenary_phase5_tests`) — **0 errors, 0 UB, 0 leaks**!
+  - `./scripts/package_release.sh`: Linux x64 Release (748 KB) + Quest 3 / Steam Frame ARM64 APK (`immercenary-vr-arm64.apk`, 2.0 MB) — **BUILD SUCCESSFUL**!
+
 ---
 
 ## 4. Current Status & Next Steps (Live Quest 3 Playtesting)
 
-All 5 planned phases + polish + 120 FPS + haptics + comfort settings + launcher icon are **COMPLETE, verified, committed, and pushed to `origin/main`** (`https://github.com/ramboCoder965/ImmercenaryVR.git`; `upstream` is `https://github.com/vs-sr-dev/pc-immercenary`).
-- **Quest 3 (`2G97C5ZH3G00S2`) is deployed and ready to playtest**:
-  - Installed `build/dist/android-quest3-steamframe/immercenary-vr-arm64.apk` (`org.immercenary.vr`, v1.0.0, custom launcher icon).
-  - Pushed retail Europe disc image (741 MB) to `/sdcard/Android/data/org.immercenary.vr/files/immercenary.bin`.
-  - Next session focus: iterate on any live Quest 3 VR feedback (scale, comfort, wrist HUD ergonomics, haptics strength, audio, controls, frame pacing at 90/120 Hz, or `adb logcat -s Immercenary` diagnostics if needed).
+All 6 phases are **COMPLETE, verified, committed, and pushed to `origin/main`** (`https://github.com/ramboCoder965/ImmercenaryVR.git`; `upstream` is `https://github.com/vs-sr-dev/pc-immercenary`).
+- **Quest 3 (`2G97C5ZH3G00S2`)**: Ready for fresh APK deploy (`build/dist/android-quest3-steamframe/immercenary-vr-arm64.apk`, 2.0 MB) once user gives clearance to test on the headset (retail Europe disc image already on device at `/sdcard/Android/data/org.immercenary.vr/files/immercenary.bin`).
 - **Steam Frame native Linux ARM64 & Windows x64 binaries**: Built automatically by GitHub Actions CI on every push to `main` (and attached automatically to GitHub Releases on `v*` tags).
 
 ---

@@ -44,11 +44,16 @@ public:
     // Returns overworld interpolation alpha in [0, 1].
     float update(float dt_sec, const PlayerInput& input, const FrontendInput& fe_in = {});
 
+    // Build per-frame visual/lighting/VR-polish options from UserSettings, active arena, and weapon recoil state.
+    WorldRenderOptions build_render_options(const glm::vec3& cam_forward_m = {0.0f, 0.0f, -1.0f}) const;
+    HudExtraState build_hud_extra() const;
+
     // Explicit transitions
     void start_new_jump(int mode = 0, bool play_opening_film = false);
     void enter_doasys_spire();
     bool enter_boss_encounter(int cid);
-    bool enter_final_encounter(bool use_random_start_pos = true);
+    bool enter_final_encounter(bool use_random_start_pos = true, int forced_form_cid = -1);
+    bool start_boss_rush_entry(int index_0_to_11);
     void play_film(const std::string& vfs_path, int64_t seek_marker, ShellMode return_mode);
     void play_film_chain(const std::string& first_vfs_path, const std::string& next_vfs_path,
                          ShellMode final_return_mode);
@@ -109,6 +114,17 @@ private:
     std::string queued_next_film_;
     ShellMode queued_return_mode_ = ShellMode::TitleMenu;
     double sim_accum_ = 0.0;
+    float muzzle_flash_01_ = 0.0f;
+    float recoil_01_ = 0.0f;
+    int boss_intro_cid_ = -1;
+    float boss_intro_timer_ = 0.0f;
+    float smooth_fps_ = 60.0f;
+    float smooth_frame_ms_ = 16.6f;
+    float step_dist_accum_ = 0.0f;
+    float prev_step_x_ = 0.0f;
+    float prev_step_y_ = 0.0f;
+    bool step_pos_init_ = false;
+    bool next_left_foot_ = true;
     bool assets_loaded_ = false;
     bool gpu_ready_ = false;
     bool geometry_dirty_ = false;

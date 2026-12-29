@@ -168,6 +168,8 @@ int main(int argc, char** argv) {
                 xr.apply_haptics(app.sim().combat().consume_haptics(), cfg);
                 app.sync_gpu_world(vk);
             }
+            im::WorldRenderOptions vr_ropts = gpu_ok ? app.build_render_options() : im::WorldRenderOptions{};
+            im::HudExtraState vr_hextra = gpu_ok ? app.build_hud_extra() : im::HudExtraState{};
             if (!xr.render_world_frame(vk,
                                        gpu_ok ? &app.renderer() : nullptr,
                                        gpu_ok ? &app.hud() : nullptr,
@@ -180,7 +182,9 @@ int main(int argc, char** argv) {
                                        gpu_ok ? &app.radar() : nullptr,
                                        gpu_ok ? &app.sim() : nullptr,
                                        alpha, elapsed, cfg,
-                                       gpu_ok ? nullptr : desktop_disc_hint.c_str())) {
+                                       gpu_ok ? nullptr : desktop_disc_hint.c_str(),
+                                       gpu_ok ? &vr_ropts : nullptr,
+                                       gpu_ok ? &vr_hextra : nullptr)) {
                 break;
             }
         }
@@ -435,15 +439,31 @@ int main(int argc, char** argv) {
             glm::vec3 eye_m = im::VkWorldRenderer::world_to_vk(app.sim().interp_x(alpha),
                                                                app.sim().interp_y(alpha),
                                                                app.sim().interp_eye_z(alpha));
-            float yr = glm::radians(app.sim().yaw_deg());
-            float pr = glm::radians(pitch_deg);
+            // Subtle Desktop-only micro screen-shake on explosions/boss hits (never used in VR!)
+            float shake = app.sim().combat().screen_shake_01();
+            float yr = glm::radians(app.sim().yaw_deg() + shake * 0.45f * std::sin(elapsed * 55.0f));
+            float pr = glm::radians(pitch_deg + shake * 0.35f * std::cos(elapsed * 63.0f));
             glm::vec3 fwd(std::cos(yr) * std::cos(pr),
                           std::sin(pr),
                           -std::sin(yr) * std::cos(pr));
             glm::vec3 right_horiz(std::sin(yr), 0.0f, std::cos(yr));
+            glm::vec3 cam_up = glm::normalize(glm::cross(right_horiz, fwd));
 
-            app.renderer().prepare_frame(app.active_world(), app.floor(), app.sim(), alpha, eye_m, right_horiz, nullptr);
-            app.hud().update_and_upload(vk, app.sim(), app.radar(), alpha, false);
+            // Feed live Desktop camera orientation into 3D Binaural AudioEngine
+            {
+                glm::vec3 lw = im::VkWorldRenderer::vk_to_world(eye_m);
+                glm::vec3 fw = im::VkWorldRenderer::vk_dir_to_world(fwd);
+                glm::vec3 rw = im::VkWorldRenderer::vk_dir_to_world(right_horiz);
+                glm::vec3 uw = im::VkWorldRenderer::vk_dir_to_world(cam_up);
+                app.audio().set_listener_pose(lw.x, lw.y, lw.z, fw.x, fw.y, fw.z,
+                                              rw.x, rw.y, rw.z, uw.x, uw.y, uw.z);
+            }
+
+            im::WorldRenderOptions desk_ropts = app.build_render_options(fwd);
+            im::HudExtraState desk_hextra = app.build_hud_extra();
+            app.renderer().prepare_frame(app.active_world(), app.floor(), app.sim(), alpha,
+                                         eye_m, right_horiz, nullptr, &desk_ropts);
+            app.hud().update_and_upload(vk, app.sim(), app.radar(), alpha, false, &desk_hextra);
 
             VkExtent2D ext = vk.swapchain_extent();
             float aspect = (ext.height > 0) ? static_cast<float>(ext.width) / static_cast<float>(ext.height) : 16.0f / 9.0f;

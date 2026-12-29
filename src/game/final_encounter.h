@@ -47,7 +47,9 @@ public:
     static const char* form_name(int cid);
 
     // Load P1EncWorld.B3D, switch RadarMaps to P1E maps, choose Perfect One form, and start battle.
-    bool start(const OperaVfs& vfs, WorldSim& sim, RadarMaps& radar, bool use_random_start_pos = true);
+    // Pass forced_form_cid (16=Male, 17=Female, 18=Robot) for Boss Rush practice, or -1 for exact 0x0052a4 selection.
+    bool start(const OperaVfs& vfs, WorldSim& sim, RadarMaps& radar,
+               bool use_random_start_pos = true, int forced_form_cid = -1);
 
     // Step Perfect One script & form-specific AI once per 60 Hz tick.
     FinalEncounterOutcome step_tick(WorldSim& sim, RadarMaps& radar);
