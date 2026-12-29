@@ -20,6 +20,7 @@ __pycache__/
 png/
 sheets/
 *.png
+!platforms/android/app/src/main/res/**/*.png
 
 # ---- Native viewer ----
 native/*.exe
