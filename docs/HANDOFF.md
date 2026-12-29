@@ -1,6 +1,6 @@
 # Immercenary Native Decompilation & VR Port — Session Handoff
 
-**Branch**: `vr-decomp` in `/mnt/guru/Modern/Immercenary3d/pc-immercenary`
+**Branch**: `main` in `/mnt/guru/Modern/Immercenary3d/pc-immercenary`
 **Goal**: 100% native C++20 full decompilation of *Immercenary* (3DO, 1995) with true 6DoF Vulkan 1.1 + OpenXR VR for **Meta Quest 3** and **Valve Steam Frame** (native SteamOS 3 Linux ARM64 + Android 11 Lepton APK compatibility), plus **Windows** and **Linux** flatscreen + PCVR ports.
 
 ---
@@ -21,7 +21,7 @@
 
 ## 2. Local Workspace & Tooling Paths
 
-- **Repo**: `/mnt/guru/Modern/Immercenary3d/pc-immercenary` (branch `vr-decomp`)
+- **Repo**: `/mnt/guru/Modern/Immercenary3d/pc-immercenary` (branch `main`)
 - **Retail Disc Image**: `/mnt/guru/Modern/Immercenary3d/Original Media/Immercenary (Europe).zip`
   - Unpacked (gitignored): `build/disc-eu-img/Immercenary (Europe).bin` + `.cue`
   - Extracted tree (gitignored): `build/disc-eu/` (symlinked at `extracted`)
@@ -167,7 +167,7 @@
 ## 4. Current Status & Optional Next Steps
 
 All 5 planned phases of the native C++20 decompilation & 6DoF VR port are **COMPLETE and verified under ASan/UBSan + Android ARM64**.
-- **Git remote**: `origin` is `https://github.com/ramboCoder965/ImmercenaryVR.git` (`vr-decomp` pushed & tracking `origin/vr-decomp`); `upstream` is `https://github.com/vs-sr-dev/pc-immercenary`.
+- **Git remote**: `origin` is `https://github.com/ramboCoder965/ImmercenaryVR.git` (`main` pushed & tracking `origin/main`); `upstream` is `https://github.com/vs-sr-dev/pc-immercenary`.
 - **On-headset testing (when ready)**: Use `scripts/deploy_quest3.sh` (or `adb install -r build/dist/android-quest3-steamframe/immercenary-vr-arm64.apk`) and push your retail disc image to `/sdcard/Android/data/org.immercenary.vr/files/immercenary.bin`.
 - **Steam Frame native Linux ARM64 & Windows x64 binaries**: Presets and toolchain files are ready in `CMakePresets.json` & `cmake/toolchains/` for any host with `aarch64-linux-gnu-g++` / SteamOS ARM64 sysroot or MSVC / MinGW-w64 installed.
 
