@@ -45,7 +45,49 @@ float bayer4x4(ivec2 p) {
 }
 
 void main() {
-    vec4 tex = texture(u_atlas, in_uv);
+    bool is_relief_25d = (pc.flags.w > 2.5);
+    vec2 sample_uv = in_uv;
+
+    // Method 2: 2.5D Depth-Displaced + Normal-Mapped Relief Sprite (analytical silhouette-pillow + luminance relief)
+    vec3 relief_normal = vec3(0.0, 0.0, 1.0);
+    if (is_relief_25d) {
+        vec2 texel = 1.0 / vec2(textureSize(u_atlas, 0));
+        vec4 c0 = texture(u_atlas, in_uv);
+        if (pc.flags.x > 0.0 && c0.a < pc.flags.x) {
+            discard;
+        }
+        // Sample 4-neighbor alpha & luminance to build a rounded 2.5D pillow + muscle-bump normal
+        vec4 cL = texture(u_atlas, in_uv - vec2(texel.x * 2.0, 0.0));
+        vec4 cR = texture(u_atlas, in_uv + vec2(texel.x * 2.0, 0.0));
+        vec4 cU = texture(u_atlas, in_uv - vec2(0.0, texel.y * 2.0));
+        vec4 cD = texture(u_atlas, in_uv + vec2(0.0, texel.y * 2.0));
+        vec4 cL2 = texture(u_atlas, in_uv - vec2(texel.x * 5.0, 0.0));
+        vec4 cR2 = texture(u_atlas, in_uv + vec2(texel.x * 5.0, 0.0));
+        vec4 cU2 = texture(u_atlas, in_uv - vec2(0.0, texel.y * 5.0));
+        vec4 cD2 = texture(u_atlas, in_uv + vec2(0.0, texel.y * 5.0));
+
+        float h0 = (dot(c0.rgb, vec3(0.299, 0.587, 0.114)) * 0.55 + 0.45) * c0.a;
+        float hL = (dot(cL.rgb, vec3(0.299, 0.587, 0.114)) * 0.55 + 0.45) * cL.a;
+        float hR = (dot(cR.rgb, vec3(0.299, 0.587, 0.114)) * 0.55 + 0.45) * cR.a;
+        float hU = (dot(cU.rgb, vec3(0.299, 0.587, 0.114)) * 0.55 + 0.45) * cU.a;
+        float hD = (dot(cD.rgb, vec3(0.299, 0.587, 0.114)) * 0.55 + 0.45) * cD.a;
+
+        // Broad silhouette pillow gradient + fine luminance bump gradient
+        float gx = (hR - hL) * 2.2 + (cR2.a - cL2.a) * 1.4;
+        float gy = (hD - hU) * 2.2 + (cD2.a - cU2.a) * 1.4;
+        relief_normal = normalize(vec3(-gx, gy, 1.0));
+
+        // Subtle view-angle stereo parallax UV shift inside opaque interior
+        vec3 vdir = normalize(pc.eye_pos_fog_end.xyz - in_world_pos);
+        float interior = cL.a * cR.a * cU.a * cD.a;
+        vec2 pshift = vec2(vdir.x * 0.00055, -vdir.y * 0.00045) * (h0 * interior);
+        vec4 shifted = texture(u_atlas, in_uv + pshift);
+        if (shifted.a >= pc.flags.x) {
+            sample_uv = in_uv + pshift;
+        }
+    }
+
+    vec4 tex = texture(u_atlas, sample_uv);
     if (pc.flags.x > 0.0 && tex.a < pc.flags.x) {
         discard;
     }
@@ -142,6 +184,15 @@ void main() {
         }
 
         vec3 lit = tex.rgb * accum_light;
+
+        // Method 2: 2.5D Depth-Relief normal-mapped key/rim lighting & subtle specular sheen
+        if (is_relief_25d && !is_emissive) {
+            vec3 key_dir = normalize(vec3(0.45, 0.55, 0.70));
+            float ndl = clamp(dot(relief_normal, key_dir), 0.0, 1.0);
+            float rim = pow(1.0 - clamp(relief_normal.z, 0.0, 1.0), 2.0);
+            float spec = pow(clamp(dot(relief_normal, normalize(key_dir + vec3(0.0, 0.0, 1.0))), 0.0, 1.0), 14.0);
+            lit = lit * (0.68 + 0.58 * ndl) + tex.rgb * vec3(0.18, 0.48, 0.65) * (rim * 0.55) + vec3(0.22) * spec;
+        }
 
         // Lake water specular shimmer & cyber-horizon reflection
         if (is_water) {

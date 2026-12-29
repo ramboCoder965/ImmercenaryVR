@@ -118,6 +118,9 @@ bool UserSettings::load_from_file(const std::filesystem::path& path) {
             god_mode = parse_bool(val, god_mode);
         } else if (key == "infinite_ammo") {
             infinite_ammo = parse_bool(val, infinite_ammo);
+        } else if (key == "character_mode") {
+            int cm = parse_int(val, character_mode);
+            if (cm >= 0 && cm <= 2) character_mode = cm;
         }
     }
     return true;
@@ -162,6 +165,7 @@ bool UserSettings::save_to_file(const std::filesystem::path& path) const {
         f << "perf_hud=" << (perf_hud ? 1 : 0) << "\n";
         f << "god_mode=" << (god_mode ? 1 : 0) << "\n";
         f << "infinite_ammo=" << (infinite_ammo ? 1 : 0) << "\n";
+        f << "character_mode=" << character_mode << "\n";
         f.flush();
         if (!f.good()) {
             std::filesystem::remove(tmp, ec);
@@ -270,6 +274,9 @@ void UserSettings::cycle_row(int row, int dir) {
         case 21:
             infinite_ammo = !infinite_ammo;
             break;
+        case 22:
+            character_mode = (character_mode + step + 3) % 3;
+            break;
         default:
             break;
     }
@@ -355,6 +362,14 @@ std::string UserSettings::format_row(int row) const {
         case 21:
             if (ja) return infinite_ammo ? "練習チート・弾無限: オン" : "練習チート・弾無限: オフ";
             return infinite_ammo ? "CYBER-CHEAT INF AMMO: ON" : "CYBER-CHEAT INF AMMO: OFF";
+        case 22: {
+            static const char* kCharEn[3] = {"CLASSIC 2D SPRITES", "2.5D DEPTH RELIEF", "3D RIGGED MODELS"};
+            static const char* kCharJa[3] = {"クラシック 2D", "2.5D 深度レリーフ", "3D ポリゴンモデル"};
+            int cm = std::clamp(character_mode, 0, 2);
+            std::snprintf(buf, sizeof(buf), ja ? "キャラクター表示: %s" : "CHARACTERS: %s",
+                          ja ? kCharJa[cm] : kCharEn[cm]);
+            return buf;
+        }
         default:
             return "";
     }

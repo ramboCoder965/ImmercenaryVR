@@ -39,13 +39,14 @@ struct UserSettings {
     bool perf_hud = false;               // In-game live FPS / frame-time / light-count overlay
     bool god_mode = false;               // Practice / Cyber-Cheat: invincible Defense
     bool infinite_ammo = false;          // Practice / Cyber-Cheat: infinite weapon ammo & Offense
+    int character_mode = 2;              // 0 = Classic 2D Sprites, 1 = 2.5D Depth Relief, 2 = 3D Models (auto-fallback)
 
     // Atomic load/save (tolerates missing, empty, or malformed files safely)
     bool load_from_file(const std::filesystem::path& path);
     bool save_to_file(const std::filesystem::path& path) const;
 
     // Cycle individual menu rows (0..kRowCount-1) for the Settings UI
-    static constexpr int kRowCount = 22;
+    static constexpr int kRowCount = 23;
     void cycle_row(int row, int dir = 1);
     std::string format_row(int row) const;
 };

@@ -40,6 +40,8 @@ struct FxPushConstants {
 
 constexpr size_t kMaxFloorQuads = 41 * 41 + 32;  // 35x35 floor patch + 24-segment 360-deg VR sky ring
 constexpr size_t kMaxSpriteQuads = 2048;
+constexpr size_t kMaxChar3DVerts = 65536;
+constexpr size_t kMaxChar3DInds = 196608;
 constexpr size_t kMaxFxVerts = 24576;
 constexpr size_t kMaxFxInds = 49152;
 
@@ -688,7 +690,13 @@ void VkWorldRenderer::build_static_walls(VkContext& vk, const WorldB3D& world, c
                                          const FloorAssets& floor, const OverworldSprites& sprites) {
     rebuild_wall_atlas_and_mesh(vk, world, bank, floor, nullptr, false);
 
-    TextureAtlas sp_atlas(4096, 4096);
+    VkPhysicalDeviceProperties dev_props{};
+    if (vk.physical_device() != VK_NULL_HANDLE) {
+        vkGetPhysicalDeviceProperties(vk.physical_device(), &dev_props);
+    }
+    const int sp_w = 4096;
+    const int sp_h = (dev_props.limits.maxImageDimension2D >= 8192u) ? 8192 : 4096;
+    TextureAtlas sp_atlas(sp_w, sp_h);
     static_obj_rects_.resize(sprites.static_near.size());
     for (size_t i = 0; i < 27; ++i) prop_anim_rects_[i].resize(sprites.prop_anims[i].frames.size());
     for (size_t cid = 0; cid < 19; ++cid) {
@@ -732,8 +740,8 @@ void VkWorldRenderer::build_static_walls(VkContext& vk, const WorldB3D& world, c
     auto queue_extra = [&](const std::array<SpriteAnim, 19>& src, std::array<std::vector<AtlasRect>, 19>& dst) {
         for (size_t cid = 0; cid < 19; ++cid) {
             const auto& frames = src[cid].frames;
-            // Sample up to 8 key frames per anim so all 19 characters get expressive states within 4096x4096
-            size_t step = (frames.size() > 8) ? (frames.size() / 8) : 1;
+            // Pack all frames when 4096x8192 is available; subsample only on 4096x4096 fallback GPUs
+            size_t step = (sp_h >= 8192 || frames.size() <= 8) ? 1 : (frames.size() / 8);
             for (size_t f = 0; f < frames.size(); f += step) {
                 extra_list.push_back({&frames[f], &dst[cid][f]});
             }
@@ -750,8 +758,8 @@ void VkWorldRenderer::build_static_walls(VkContext& vk, const WorldB3D& world, c
         *se.dst = sp_atlas.add(*se.img);
         if (se.dst->valid) ++packed_extra;
     }
-    IM_LOGI("Packed %d/%zu primary + %d/%zu expressive combat sprite frames into 4096x4096 atlas",
-            packed_primary, primary_list.size(), packed_extra, extra_list.size());
+    IM_LOGI("Packed %d/%zu primary + %d/%zu expressive combat sprite frames into %dx%d atlas",
+            packed_primary, primary_list.size(), packed_extra, extra_list.size(), sp_w, sp_h);
     upload_atlas(vk, sp_atlas, sprite_tex_);
 }
 
@@ -793,6 +801,33 @@ bool VkWorldRenderer::init(VkContext& vk,
     fx_verts_cpu_.reserve(4096);
     fx_inds_cpu_.reserve(8192);
     return true;
+}
+
+void VkWorldRenderer::load_character_models(VkContext& vk, const CharacterModelBank& models) {
+    char_models_ = &models;
+    char3d_rects_.fill(AtlasRect{});
+    if (models.loaded_count() <= 0 || vk.device() == VK_NULL_HANDLE) return;
+
+    TextureAtlas atlas(2048, 1024);
+    int packed = 0;
+    for (int cid = 0; cid < CharacterModelBank::kNumChars; ++cid) {
+        if (!models.has_model(cid)) continue;
+        char3d_rects_[static_cast<size_t>(cid)] = atlas.add(models.model(cid).texture);
+        if (char3d_rects_[static_cast<size_t>(cid)].valid) ++packed;
+    }
+    if (packed == 0) return;
+
+    upload_atlas(vk, atlas, char3d_tex_);
+    create_buffer(vk, kMaxChar3DVerts * sizeof(WorldVertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                  char3d_vb_, true);
+    create_buffer(vk, kMaxChar3DInds * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                  char3d_ib_, true);
+    char3d_verts_cpu_.reserve(16384);
+    char3d_inds_cpu_.reserve(49152);
+    IM_LOGI("VkWorldRenderer: uploaded 3D character atlas (%d/%d rigged models, 2048x1024)",
+            packed, models.loaded_count());
 }
 
 void VkWorldRenderer::build_lighting_ubo(const WorldB3D& world, const WorldSim& sim, float alpha,
@@ -1561,6 +1596,9 @@ void VkWorldRenderer::prepare_frame(const WorldB3D& world,
     WorldRenderOptions default_opts{};
     const WorldRenderOptions& opts = opts_ptr ? *opts_ptr : default_opts;
     use_crisp_textures_ = opts.crisp_textures;
+    last_character_mode_ = opts.character_mode;
+    char3d_verts_cpu_.clear();
+    char3d_inds_cpu_.clear();
     float px = sim.interp_x(alpha);
     float py = sim.interp_y(alpha);
     double t_sec = sim.sim_time_sec();
@@ -1824,6 +1862,75 @@ void VkWorldRenderer::prepare_frame(const WorldB3D& world,
         } else if (m.frozen || m.stunned) {
             shade = 0.55f + 0.45f * std::sin(static_cast<float>(t_sec) * 14.0f);
         }
+
+        // Method 1: Full 360-degree rigged & animated 3D model when enabled and loaded for this character
+        if (opts.character_mode == 2 && char_models_ && char_models_->has_model(m.cid) &&
+            char3d_rects_[cid_u].valid && char3d_vb_.mapped && char3d_ib_.mapped) {
+            const CharacterModel& mdl = char_models_->model(m.cid);
+            if (char3d_verts_cpu_.size() + mdl.vertices.size() <= kMaxChar3DVerts &&
+                char3d_inds_cpu_.size() + mdl.indices.size() <= kMaxChar3DInds) {
+                // Choose animation clip: 0=Idle, 1=Run, 2=Strike, 3=Hit
+                uint32_t clip = (m.gait == 0) ? 0u : 1u;
+                float anim_t = static_cast<float>(t_sec) * ((m.gait == 0) ? 0.55f : 1.35f);
+                if (sim.tick_count() < m.hit_anim_until_tick && mdl.num_clips >= 4) {
+                    clip = 3u;
+                    anim_t = static_cast<float>(t_sec) * 2.2f;
+                } else if ((sim.tick_count() < m.strike_anim_until_tick || m.special_anim_active) && mdl.num_clips >= 3) {
+                    clip = 2u;
+                    anim_t = static_cast<float>(t_sec) * 1.8f;
+                }
+
+                std::array<glm::mat4, CharacterModel::kMaxBones> bones{};
+                mdl.eval_pose(clip, anim_t, bones);
+
+                const float yaw = static_cast<float>(heading_byte) * (6.2831853f / 256.0f);
+                const float cy = std::cos(yaw);
+                const float sy = std::sin(yaw);
+                const float world_scale = m.height / 1.85f;
+                const float base_z = m.ground_offset - (m.in_lake ? (m.height * 0.32f) : 0.0f);
+                const AtlasRect& tr = char3d_rects_[cid_u];
+                const float du = tr.u1 - tr.u0;
+                const float dv = tr.v1 - tr.v0;
+                const uint32_t base_v = static_cast<uint32_t>(char3d_verts_cpu_.size());
+                const float bright_f = bright ? 1.0f : 0.0f;
+
+                for (const auto& v : mdl.vertices) {
+                    glm::vec4 lp(v.pos[0], v.pos[1], v.pos[2], 1.0f);
+                    glm::vec3 ln(v.norm[0], v.norm[1], v.norm[2]);
+                    glm::vec3 sp(0.0f);
+                    glm::vec3 sn(0.0f);
+                    for (int k = 0; k < 4; ++k) {
+                        if (v.weights[k] == 0) continue;
+                        float w = static_cast<float>(v.weights[k]) * (1.0f / 255.0f);
+                        const glm::mat4& bm = bones[v.joints[k]];
+                        sp += glm::vec3(bm * lp) * w;
+                        sn += (glm::mat3(bm) * ln) * w;
+                    }
+                    // Rotate into Immercenary world space (X=East, Y=North, Z=Up)
+                    float wx = mx + (sp.x * cy + sp.y * sy) * world_scale;
+                    float wy = my + (-sp.x * sy + sp.y * cy) * world_scale;
+                    float wz = base_z + sp.z * world_scale;
+                    glm::vec3 vp = world_to_vk(wx, wy, wz);
+
+                    float wnx = sn.x * cy + sn.y * sy;
+                    float wny = -sn.x * sy + sn.y * cy;
+                    float wnz = sn.z;
+                    float nlen = std::sqrt(wnx * wnx + wny * wny + wnz * wnz) + 1e-5f;
+                    // Directional hemisphere shading + mover tint
+                    float ndl = (wnx * 0.40f + wny * 0.35f + wnz * 0.85f) / nlen;
+                    float vshade = shade * (0.62f + 0.42f * std::clamp(ndl * 0.5f + 0.5f, 0.0f, 1.0f));
+
+                    float u = tr.u0 + std::clamp(v.uv[0], 0.0f, 1.0f) * du;
+                    float vv = tr.v0 + std::clamp(v.uv[1], 0.0f, 1.0f) * dv;
+                    char3d_verts_cpu_.push_back({{vp.x, vp.y, vp.z}, {u, vv}, vshade, bright_f});
+                }
+                for (uint32_t idx : mdl.indices) {
+                    char3d_inds_cpu_.push_back(base_v + idx);
+                }
+                continue;  // Skip 2D billboard when 3D model rendered!
+            }
+        }
+
         emit_billboard(mx, my, m.ground_offset, m.width, m.height, final_rect, mirror, bright, crop, shade);
     }
 
@@ -1832,6 +1939,13 @@ void VkWorldRenderer::prepare_frame(const WorldB3D& world,
         sprite_verts_cpu_.size() <= kMaxSpriteQuads * 4 && sprite_inds_cpu_.size() <= kMaxSpriteQuads * 6) {
         std::memcpy(sprite_vb_.mapped, sprite_verts_cpu_.data(), sprite_verts_cpu_.size() * sizeof(WorldVertex));
         std::memcpy(sprite_ib_.mapped, sprite_inds_cpu_.data(), sprite_inds_cpu_.size() * sizeof(uint32_t));
+    }
+
+    char3d_index_count_ = static_cast<uint32_t>(char3d_inds_cpu_.size());
+    if (char3d_index_count_ > 0 && char3d_vb_.mapped && char3d_ib_.mapped &&
+        char3d_verts_cpu_.size() <= kMaxChar3DVerts && char3d_inds_cpu_.size() <= kMaxChar3DInds) {
+        std::memcpy(char3d_vb_.mapped, char3d_verts_cpu_.data(), char3d_verts_cpu_.size() * sizeof(WorldVertex));
+        std::memcpy(char3d_ib_.mapped, char3d_inds_cpu_.data(), char3d_inds_cpu_.size() * sizeof(uint32_t));
     }
 
     // 3. Update dynamic Lighting UBO (16 point lights, flashlight cone, mood, contact shadows)
@@ -1908,10 +2022,11 @@ void VkWorldRenderer::record_draw(VkCommandBuffer cb,
         }
     }
 
-    // Pass 3: Billboards — Props, Procedural Trees, Item Spawns, Living Movers (pass_kind = 2.0)
+    // Pass 3: Billboards — Props, Procedural Trees, Item Spawns, Living Movers
+    // (pass_kind = 3.0 enables Method 2: 2.5D Depth-Relief normal-mapped parallax shading!)
     if (sprite_index_count_ > 0) {
         pc.flags.x = 0.5f;
-        pc.flags.w = 2.0f;
+        pc.flags.w = (last_character_mode_ == 1) ? 3.0f : 2.0f;
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_,
                                 0, 1, &sp_ds, 0, nullptr);
         vkCmdPushConstants(cb, pipeline_layout_,
@@ -1920,6 +2035,22 @@ void VkWorldRenderer::record_draw(VkCommandBuffer cb,
         vkCmdBindVertexBuffers(cb, 0, 1, &sprite_vb_.buffer, &zero_off);
         vkCmdBindIndexBuffer(cb, sprite_ib_.buffer, 0, VK_INDEX_TYPE_UINT32);
         vkCmdDrawIndexed(cb, sprite_index_count_, 1, 0, 0, 0);
+    }
+
+    // Pass 3b: Method 1 — Full 360-degree Rigged & Animated 3D Character Models (1 batched draw call!)
+    if (char3d_index_count_ > 0 && char3d_tex_.image != VK_NULL_HANDLE &&
+        char3d_vb_.buffer != VK_NULL_HANDLE && char3d_ib_.buffer != VK_NULL_HANDLE) {
+        VkDescriptorSet c3d_ds = use_crisp_textures_ ? char3d_tex_.desc_set_nearest : char3d_tex_.desc_set_linear;
+        pc.flags.x = 0.0f;
+        pc.flags.w = 0.0f;
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_,
+                                0, 1, &c3d_ds, 0, nullptr);
+        vkCmdPushConstants(cb, pipeline_layout_,
+                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                           0, sizeof(pc), &pc);
+        vkCmdBindVertexBuffers(cb, 0, 1, &char3d_vb_.buffer, &zero_off);
+        vkCmdBindIndexBuffer(cb, char3d_ib_.buffer, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexed(cb, char3d_index_count_, 1, 0, 0, 0);
     }
 
     // Pass 4: Alpha-blended 3D FX (bolts, beams, explosions, weather, ripples, Huffmans, VR cyber-arm & laser)
@@ -1942,11 +2073,14 @@ void VkWorldRenderer::shutdown(VkContext& vk) {
     destroy_buffer(vk, floor_ib_);
     destroy_buffer(vk, sprite_vb_);
     destroy_buffer(vk, sprite_ib_);
+    destroy_buffer(vk, char3d_vb_);
+    destroy_buffer(vk, char3d_ib_);
     destroy_buffer(vk, fx_vb_);
     destroy_buffer(vk, fx_ib_);
     destroy_buffer(vk, lighting_ubo_);
     destroy_texture(vk, wall_floor_tex_);
     destroy_texture(vk, sprite_tex_);
+    destroy_texture(vk, char3d_tex_);
     if (fx_pipeline_ != VK_NULL_HANDLE) vkDestroyPipeline(vk.device(), fx_pipeline_, nullptr);
     if (fx_pipeline_layout_ != VK_NULL_HANDLE) vkDestroyPipelineLayout(vk.device(), fx_pipeline_layout_, nullptr);
     if (pipeline_ != VK_NULL_HANDLE) vkDestroyPipeline(vk.device(), pipeline_, nullptr);

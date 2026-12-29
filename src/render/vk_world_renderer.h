@@ -2,6 +2,7 @@
 
 #include "assets/b3d_loader.h"
 #include "assets/cel_assets.h"
+#include "assets/char_model.h"
 #include "core/settings.h"
 #include "game/world_sim.h"
 #include "render/texture_atlas.h"
@@ -52,6 +53,7 @@ struct WorldRenderOptions {
     bool ambient_particles = true;
     bool crisp_textures = false;
     int sky_time_mode = 0;          // 0=Auto, 1=Cyber-Midnight, 2=Neon Dusk, 3=Electric Dawn
+    int character_mode = 2;         // 0=Classic 2D, 1=2.5D Depth Relief, 2=3D Rigged Models (auto-fallback)
     bool damage_popups = true;      // 3D floating damage numbers & Rank-Up popups
     bool weapon_wheel_open = false; // Physical 3D radial weapon wheel open
     int weapon_wheel_hover = -1;    // 0..7 highlighted wedge index
@@ -90,6 +92,9 @@ public:
               const WorldCelBank& bank,
               const FloorAssets& floor,
               const OverworldSprites& sprites);
+
+    // Optional: upload packed 3D rigged character model atlas & dynamic skinning buffers.
+    void load_character_models(VkContext& vk, const CharacterModelBank& models);
 
     // Hot-swap active arena walls & wall texture atlas (Overworld <-> Boss Arena <-> P1E) without leaking Vulkan memory.
     bool reload_world_geometry(VkContext& vk,
@@ -171,12 +176,16 @@ private:
 
     GpuBuffer lighting_ubo_{};
     bool use_crisp_textures_ = false;
+    int last_character_mode_ = 2;
     float last_time_sec_ = 0.0f;
     int last_light_count_ = 0;
     int last_shadow_count_ = 0;
 
     GpuTexture wall_floor_tex_{};
     GpuTexture sprite_tex_{};
+    GpuTexture char3d_tex_{};
+    const CharacterModelBank* char_models_ = nullptr;
+    std::array<AtlasRect, CharacterModelBank::kNumChars> char3d_rects_{};
 
     // Atlas lookup tables
     std::unordered_map<int, AtlasRect> wall_rects_;
@@ -213,6 +222,11 @@ private:
     GpuBuffer sprite_ib_{};
     uint32_t sprite_index_count_ = 0;
 
+    // Dynamic 3D skinned character GPU buffers (host-visible mapped)
+    GpuBuffer char3d_vb_{};
+    GpuBuffer char3d_ib_{};
+    uint32_t char3d_index_count_ = 0;
+
     // Dynamic 3D FX GPU buffers (bolts, beams, explosions, Huffmans, weapon pickups, VR cyber-arm & laser)
     GpuBuffer fx_vb_{};
     GpuBuffer fx_ib_{};
@@ -223,6 +237,8 @@ private:
     std::vector<uint32_t> floor_inds_cpu_;
     std::vector<WorldVertex> sprite_verts_cpu_;
     std::vector<uint32_t> sprite_inds_cpu_;
+    std::vector<WorldVertex> char3d_verts_cpu_;
+    std::vector<uint32_t> char3d_inds_cpu_;
     std::vector<FxVertex> fx_verts_cpu_;
     std::vector<uint32_t> fx_inds_cpu_;
 };

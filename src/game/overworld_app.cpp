@@ -29,6 +29,20 @@ bool OverworldApp::load_assets(const OperaVfs& vfs, bool start_in_overworld) {
     shell_.load_settings();
     Localization::instance().set_language(static_cast<Language>(shell_.settings().language_mode));
     audio_.set_master_volume(shell_.settings().master_volume);
+
+    // Load optional 3D rigged character models (char_00.im3d .. char_18.im3d) from local models directory
+    {
+        const std::filesystem::path candidates[] = {
+            shell_.save_dir() / "models",
+            shell_.save_dir().parent_path() / "models",
+            std::filesystem::path("build/models"),
+            std::filesystem::path("models"),
+            std::filesystem::path("/sdcard/Android/data/org.immercenary.vr/files/models"),
+        };
+        for (const auto& dir : candidates) {
+            if (char_models_.load_from_directory(dir) > 0) break;
+        }
+    }
     shell_.set_mode(start_in_overworld ? ShellMode::Overworld : ShellMode::TitleMenu);
     shell_.set_in_active_game(start_in_overworld);
 
@@ -41,6 +55,7 @@ bool OverworldApp::load_assets(const OperaVfs& vfs, bool start_in_overworld) {
 bool OverworldApp::init_gpu(VkContext& vk) {
     if (!assets_loaded_) return false;
     if (!renderer_.init(vk, active_world(), active_cel_bank(), floor_, sprites_)) return false;
+    renderer_.load_character_models(vk, char_models_);
     if (!hud_.init_gpu(vk)) return false;
     if (!frontend_.init_gpu(vk)) return false;
     gpu_ready_ = true;
@@ -398,6 +413,7 @@ WorldRenderOptions OverworldApp::build_render_options(const glm::vec3& cam_forwa
     opts.ambient_particles = cfg.ambient_particles;
     opts.crisp_textures = cfg.crisp_textures;
     opts.sky_time_mode = cfg.sky_time_mode;
+    opts.character_mode = cfg.character_mode;
     opts.damage_popups = cfg.damage_popups;
     opts.muzzle_flash_01 = muzzle_flash_01_;
     opts.recoil_01 = recoil_01_;

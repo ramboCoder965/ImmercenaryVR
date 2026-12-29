@@ -2,6 +2,7 @@
 
 #include "assets/b3d_loader.h"
 #include "assets/cel_assets.h"
+#include "assets/char_model.h"
 #include "assets/opera_vfs.h"
 #include "assets/radar_maps.h"
 #include "audio/audio_engine.h"
@@ -67,6 +68,7 @@ public:
     const MoversB3D& movers_b3d() const { return movers_b3d_; }
     const FloorAssets& floor() const { return floor_; }
     const OverworldSprites& sprites() const { return sprites_; }
+    const CharacterModelBank& char_models() const { return char_models_; }
     const RadarMaps& radar() const { return radar_; }
     RadarMaps& radar() { return radar_; }
     const WorldSim& sim() const { return sim_; }
@@ -97,6 +99,7 @@ private:
     WorldCelBank cel_bank_;
     FloorAssets floor_;
     OverworldSprites sprites_;
+    CharacterModelBank char_models_;
     RadarMaps radar_;
     WorldSim sim_;
     GameShell shell_;

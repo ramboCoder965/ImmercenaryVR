@@ -84,6 +84,7 @@ set(IM_CORE_SOURCES
     src/assets/opera_vfs.cpp
     src/assets/b3d_loader.cpp
     src/assets/cel_assets.cpp
+    src/assets/char_model.cpp
     src/assets/font_loader.cpp
     src/assets/radar_maps.cpp
     src/audio/audio_engine.cpp
